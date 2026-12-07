@@ -3,9 +3,19 @@ import {
   ALL_POWERUP_IDS,
   ChatMessage,
   CrashHighlight,
+  DeathCause,
+  DraftInventoryItem,
+  DraftState,
   FIXED_DT,
+  GADGET_REGISTRY,
+  GadgetDynamicState,
+  GadgetInstance,
   GamePhase,
+  EraseItemPayload,
+  EraseItemResponse,
   InputFrame,
+  PlaceGadgetPayload,
+  PlaceGadgetResponse,
   PlaceTrapPayload,
   PlaceTrapResponse,
   PlayerInfo,
@@ -23,18 +33,26 @@ import {
   VehicleSimContext,
   WorldSnapshot,
   activateVehiclePowerUp,
+  claimDraftCard as claimPartyDraftCard,
   computeMatchResults,
   computeRoundResults,
   createDefaultCustomization,
+  createGadgetRuntimeState,
   createInitialVehicleContext,
   createPresetSettings,
   createTrapRuntimeState,
   getMapById,
+  resolveDraftWaveTimeout,
   resolveVehicleCollisions,
+  sanitizeRoomSettings,
   selectAdaptiveRemovals,
+  startDraftPhase,
+  stepGadgetsAndApplyEffects,
   stepTrapsAndResolveHits,
   stepVehiclePhysics,
   triggerTrapManually,
+  validateEraserTarget,
+  validateGadgetPlacement,
   validateTrackDefinition,
   validateTrapPlacement,
 } from '@rouzrun/shared';
@@ -63,6 +81,13 @@ const AVATAR_COLORS = [
 
 const BLOCKED_WORDS = ['badword1', 'badword2']; // placeholder extensible filter
 
+interface BuildHistoryEntry {
+  kind: 'trap' | 'gadget';
+  trap?: TrapInstance;
+  gadget?: GadgetInstance;
+  consumedDraftItem?: DraftInventoryItem;
+}
+
 interface InternalPlayer extends PlayerInfo {
   socketId: string | null;
   sessionToken: string;
@@ -70,8 +95,10 @@ interface InternalPlayer extends PlayerInfo {
   lastChatAt: number;
   disconnectTimer?: ReturnType<typeof setTimeout>;
   latestInput: InputFrame;
-  undoStack: TrapInstance[];
-  redoStack: TrapInstance[];
+  inputQueue: InputFrame[];
+  undoStack: BuildHistoryEntry[];
+  redoStack: BuildHistoryEntry[];
+  draftInventory: DraftInventoryItem[];
 }
 
 export class GameRoom {
@@ -93,9 +120,15 @@ export class GameRoom {
   private players = new Map<string, InternalPlayer>();
   private traps: TrapInstance[] = [];
   private trapStates = new Map<string, TrapDynamicState>();
+  private gadgets: GadgetInstance[] = [];
+  private gadgetStates = new Map<string, GadgetDynamicState>();
+  private draftState: DraftState | null = null;
+  private draftBotAccumulator = 0;
   private powerUpBoxes: PowerUpBoxState[] = [];
   private tempOils: TemporaryOilPatch[] = [];
   private vehicles = new Map<string, VehicleSimContext>();
+  private respawnsConsumedByPlayer = new Map<string, number>();
+  private eliminatedPlayers = new Set<string>();
   private chat: ChatMessage[] = [];
 
   private phaseInterval: ReturnType<typeof setInterval> | null = null;
@@ -105,6 +138,12 @@ export class GameRoom {
   private postFinishActive = false;
   private postFinishTimeLeftSec = 0;
   private snapshotTickCounter = 0;
+  private snapshotSeq = 0;
+  private simAccumulator = 0;
+  private simLastTimeMs = 0;
+  private tickRateWindowStartMs = 0;
+  private tickRateWindowCount = 0;
+  private measuredServerTickHz = 60;
   private botSeq = 0;
 
   // Per-round scoring tracking
@@ -138,11 +177,10 @@ export class GameRoom {
     this.onEmptyCallback = params.onEmpty;
 
     const base = createPresetSettings(params.settings?.preset ?? 'casual', params.settings?.mapId ?? 'sky_islands');
-    this.settings = {
-      ...base,
-      ...params.settings,
-      isPublic: params.isPublic,
-    };
+    this.settings = sanitizeRoomSettings(
+      { ...params.settings, isPublic: params.isPublic },
+      base
+    );
     this.track = params.customTrack ?? getMapById(this.settings.mapId);
     this.initPowerUpBoxes();
   }
@@ -197,6 +235,8 @@ export class GameRoom {
       track: this.track,
       players: this.getPublicPlayerList(),
       traps: this.traps,
+      gadgets: this.gadgets,
+      draftState: this.draftState,
       undoStackCount: viewer?.undoStack.length ?? 0,
       redoStackCount: viewer?.redoStack.length ?? 0,
       chat: this.chat.slice(-40),
@@ -219,6 +259,9 @@ export class GameRoom {
       finishesCount: p.finishesCount,
       totalFinishTimeMs: p.totalFinishTimeMs,
       roundCredits: p.roundCredits,
+      draftInventory: p.draftInventory,
+      eliminated: p.eliminated,
+      remainingRespawns: p.remainingRespawns,
       mapVote: p.mapVote,
     }));
   }
@@ -244,6 +287,15 @@ export class GameRoom {
           }
           existing.socketId = params.socketId;
           existing.connected = true;
+          // Preserve respawn consumption and elimination state across reconnects!
+          const vCtx = this.vehicles.get(existing.id);
+          if (vCtx) {
+            const used = this.respawnsConsumedByPlayer.get(existing.id) ?? 0;
+            vCtx.state.remainingRespawns = Math.max(0, this.settings.respawnsPerRound - used);
+            vCtx.state.eliminated = this.eliminatedPlayers.has(existing.id) || vCtx.state.eliminated;
+            existing.eliminated = vCtx.state.eliminated;
+            existing.remainingRespawns = vCtx.state.remainingRespawns;
+          }
           this.emitToRoom('room:state', this.getFullState());
           return { ok: true, player: existing };
         }
@@ -279,6 +331,9 @@ export class GameRoom {
       finishesCount: 0,
       totalFinishTimeMs: 0,
       roundCredits: this.settings.trapBudget,
+      draftInventory: [],
+      eliminated: false,
+      remainingRespawns: this.settings.respawnsPerRound,
       socketId: params.socketId,
       sessionToken,
       muted: false,
@@ -293,6 +348,7 @@ export class GameRoom {
         usePowerUp: false,
         reset: false,
       },
+      inputQueue: [],
       undoStack: [],
       redoStack: [],
     };
@@ -389,20 +445,13 @@ export class GameRoom {
 
     if (patch.preset && patch.preset !== this.settings.preset) {
       const presetCfg = createPresetSettings(patch.preset, patch.mapId ?? this.settings.mapId);
-      this.settings = { ...presetCfg, ...patch, isPublic: this.settings.isPublic };
+      this.settings = sanitizeRoomSettings({ ...patch, isPublic: this.settings.isPublic }, presetCfg);
     } else {
-      this.settings = { ...this.settings, ...patch };
+      this.settings = sanitizeRoomSettings(patch, this.settings);
     }
 
-    this.settings.maxPlayers = Math.max(2, Math.min(16, this.settings.maxPlayers));
-    this.settings.rounds = Math.max(1, Math.min(12, this.settings.rounds));
-    this.settings.buildDurationSec = Math.max(10, Math.min(90, this.settings.buildDurationSec));
-    this.settings.raceDurationSec = Math.max(45, Math.min(300, this.settings.raceDurationSec));
-    this.settings.trapBudget = Math.max(20, Math.min(500, this.settings.trapBudget));
-    this.settings.aiOpponents = Math.max(0, Math.min(6, this.settings.aiOpponents));
-
     if (patch.mapId) {
-      this.track = getMapById(patch.mapId);
+      this.track = getMapById(this.settings.mapId);
       this.initPowerUpBoxes();
     }
     this.emitToRoom('room:state', this.getFullState());
@@ -561,6 +610,9 @@ export class GameRoom {
         finishesCount: 0,
         totalFinishTimeMs: 0,
         roundCredits: this.settings.trapBudget,
+        draftInventory: [],
+        eliminated: false,
+        remainingRespawns: this.settings.respawnsPerRound,
         socketId: null,
         sessionToken: botId,
         muted: false,
@@ -575,6 +627,7 @@ export class GameRoom {
           usePowerUp: false,
           reset: false,
         },
+        inputQueue: [],
         undoStack: [],
         redoStack: [],
       };
@@ -588,9 +641,12 @@ export class GameRoom {
       });
     }
 
-    // Reset scores & traps for new match
+    // Reset scores, traps & gadgets for new match
     this.traps = [];
     this.trapStates.clear();
+    this.gadgets = [];
+    this.gadgetStates.clear();
+    this.draftState = null;
     this.round = 1;
     for (const p of this.players.values()) {
       p.totalScore = 0;
@@ -598,6 +654,9 @@ export class GameRoom {
       p.totalFinishTimeMs = 0;
       p.ready = false;
       p.roundCredits = this.settings.trapBudget;
+      p.draftInventory = [];
+      p.eliminated = false;
+      p.remainingRespawns = this.settings.respawnsPerRound;
       p.undoStack = [];
       p.redoStack = [];
     }
@@ -618,10 +677,17 @@ export class GameRoom {
     if (!this.settings.trapPersistence) {
       this.traps = [];
       this.trapStates.clear();
+      this.gadgets = [];
+      this.gadgetStates.clear();
     }
 
+    this.eliminatedPlayers.clear();
+    this.respawnsConsumedByPlayer.clear();
     for (const p of this.players.values()) {
       p.roundCredits = this.settings.trapBudget;
+      p.draftInventory = [];
+      p.eliminated = false;
+      p.remainingRespawns = this.settings.respawnsPerRound;
       p.ready = p.isBot || p.isSpectator;
       p.undoStack = [];
       p.redoStack = [];
@@ -634,12 +700,125 @@ export class GameRoom {
     this.tempOils = [];
     this.initPowerUpBoxes();
 
-    // Classic Race and Time Trial skip trap building
+    // Classic Race and Time Trial skip draft & building
     if (this.settings.gameMode === 'classic_race' || this.settings.gameMode === 'time_trial') {
+      this.draftState = null;
       this.beginCountdown();
       return;
     }
 
+    // Party Draft enters competitive 9-card selection first
+    if (this.settings.gameMode === 'party_draft') {
+      this.beginDraftPhase();
+      return;
+    }
+
+    this.draftState = null;
+    this.enterBuildingPhase();
+  }
+
+  private beginDraftPhase(): void {
+    this.clearTimers();
+    this.phase = 'drafting';
+    this.draftBotAccumulator = 0;
+    this.draftState = startDraftPhase({
+      players: this.getPublicPlayerList(),
+      settings: this.settings,
+      track: this.track,
+      round: this.round,
+    });
+    this.phaseTimeLeftSec = this.draftState.waveTimeLeftSec;
+    this.emitPhaseChanged();
+
+    this.phaseInterval = setInterval(() => {
+      if (!this.draftState || this.phase !== 'drafting') return;
+      this.draftState.waveTimeLeftSec = Math.max(0, this.draftState.waveTimeLeftSec - 0.25);
+      this.phaseTimeLeftSec = this.draftState.waveTimeLeftSec;
+      this.draftBotAccumulator += 0.25;
+
+      // Bots claim one eligible unclaimed card after ~1.0s reaction delay
+      if (this.draftBotAccumulator >= 1.0) {
+        this.draftBotAccumulator = 0;
+        const botCandidate = this.draftState.eligiblePlayerIds.find((pid) => {
+          const p = this.players.get(pid);
+          if (!p || !p.isBot) return false;
+          if (this.draftState!.claimedThisWave.includes(pid)) return false;
+          if (this.draftState!.method === 'turn_based' && this.draftState!.currentTurnPlayerId !== pid) {
+            return false;
+          }
+          return true;
+        });
+        if (botCandidate) {
+          const available = this.draftState.cards
+            .filter((c) => c.claimedById === null && c.kind !== 'eraser')
+            .concat(this.draftState.cards.filter((c) => c.claimedById === null && c.kind === 'eraser'));
+          if (available.length > 0) {
+            const pick = available[Math.floor(Math.random() * Math.min(available.length, 4))];
+            this.claimDraftCard(botCandidate, pick.index);
+            return;
+          }
+        }
+      }
+
+      if (this.draftState.waveTimeLeftSec <= 0) {
+        const out = resolveDraftWaveTimeout({
+          draft: this.draftState,
+          allPlayers: this.getPublicPlayerList(),
+          settings: this.settings,
+          track: this.track,
+        });
+        this.syncDraftInventoriesToPlayers();
+        this.phaseTimeLeftSec = this.draftState.waveTimeLeftSec;
+        this.emitToRoom('draft:updated', this.draftState);
+        if (out.completed) {
+          this.enterBuildingPhase();
+        }
+      }
+    }, 250);
+  }
+
+  private syncDraftInventoriesToPlayers(): void {
+    if (!this.draftState) return;
+    for (const p of this.players.values()) {
+      const inv = this.draftState.playerInventories[p.id];
+      p.draftInventory = inv ? inv.map((i) => ({ ...i })) : [];
+    }
+  }
+
+  claimDraftCard(
+    playerId: string,
+    cardIndex: number
+  ): { ok: boolean; reason?: string; draftState?: DraftState } {
+    if (this.phase !== 'drafting' || !this.draftState) {
+      return { ok: false, reason: 'Drafting is not active right now.' };
+    }
+    const p = this.players.get(playerId);
+    if (!p) return { ok: false, reason: 'Player not found.' };
+
+    const res = claimPartyDraftCard({
+      draft: this.draftState,
+      player: p,
+      cardIndex,
+      allPlayers: this.getPublicPlayerList(),
+      settings: this.settings,
+      track: this.track,
+    });
+    if (!res.ok) {
+      return { ok: false, reason: res.reason, draftState: this.draftState };
+    }
+
+    this.syncDraftInventoriesToPlayers();
+    this.phaseTimeLeftSec = this.draftState.waveTimeLeftSec;
+    this.emitToRoom('draft:updated', this.draftState);
+
+    if (res.completed) {
+      this.enterBuildingPhase();
+    }
+    return { ok: true, draftState: this.draftState };
+  }
+
+  private enterBuildingPhase(): void {
+    this.clearTimers();
     this.phase = 'building';
     this.phaseTimeLeftSec = this.settings.buildDurationSec;
     this.emitPhaseChanged();
@@ -652,15 +831,30 @@ export class GameRoom {
     }, 250);
   }
 
-  // ==================== TRAP BUILDING ====================
+  // ==================== TRAP, GADGET & ERASER BUILDING ====================
+
+  private usesDraftInventory(): boolean {
+    return this.settings.gameMode === 'party_draft';
+  }
 
   placeTrap(playerId: string, payload: PlaceTrapPayload): PlaceTrapResponse {
     if (this.phase !== 'building') {
-      return { ok: false, reason: 'Trap building is only allowed during the building phase.' };
+      return { ok: false, reason: 'Building is only allowed during the building phase.' };
     }
     const p = this.players.get(playerId);
     if (!p || p.isSpectator) {
       return { ok: false, reason: 'Spectators cannot place traps.' };
+    }
+
+    const useDraft = this.usesDraftInventory();
+    let draftItemIdx = -1;
+    if (useDraft) {
+      draftItemIdx = p.draftInventory.findIndex(
+        (d) => d.kind === 'trap' && d.itemId === payload.trapId
+      );
+      if (draftItemIdx === -1) {
+        return { ok: false, reason: 'You do not have that trap in your drafted hand.' };
+      }
     }
 
     const res = validateTrapPlacement({
@@ -669,8 +863,10 @@ export class GameRoom {
       rotationY: payload.rotationY,
       track: this.track,
       existingTraps: this.traps,
+      existingGadgets: this.gadgets,
       settings: this.settings,
       playerCredits: p.roundCredits,
+      skipCostCheck: useDraft,
     });
 
     if (!res.valid || !res.segment) {
@@ -678,7 +874,10 @@ export class GameRoom {
     }
 
     const def = TRAP_REGISTRY[payload.trapId];
-    if (!this.settings.unlimitedBudget) {
+    let consumedDraftItem: DraftInventoryItem | undefined;
+    if (useDraft) {
+      consumedDraftItem = p.draftInventory.splice(draftItemIdx, 1)[0];
+    } else if (!this.settings.unlimitedBudget) {
       p.roundCredits -= def.cost;
     }
 
@@ -692,7 +891,7 @@ export class GameRoom {
       segmentId: res.segment.id,
       position: {
         x: payload.position.x,
-        y: payload.position.y,
+        y: res.resolvedY ?? payload.position.y,
         z: payload.position.z,
       },
       rotationY: payload.rotationY,
@@ -703,12 +902,175 @@ export class GameRoom {
 
     this.traps.push(trap);
     this.trapStates.set(trap.id, createTrapRuntimeState(trap));
-    p.undoStack.push(trap);
+    p.undoStack.push({ kind: 'trap', trap, consumedDraftItem });
     p.redoStack = [];
 
     this.emitToRoom('build:trapAdded', trap);
     this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+    if (useDraft) this.emitToRoom('room:state', this.getFullState());
     return { ok: true, trap, remainingCredits: p.roundCredits };
+  }
+
+  placeGadget(playerId: string, payload: PlaceGadgetPayload): PlaceGadgetResponse {
+    if (this.phase !== 'building') {
+      return { ok: false, reason: 'Building is only allowed during the building phase.' };
+    }
+    if (this.settings.maxGlobalGadgets <= 0 || this.settings.enabledGadgets.length === 0) {
+      return { ok: false, reason: 'Helpful gadgets are disabled in room settings.' };
+    }
+    const p = this.players.get(playerId);
+    if (!p || p.isSpectator) {
+      return { ok: false, reason: 'Spectators cannot place gadgets.' };
+    }
+
+    const useDraft = this.usesDraftInventory();
+    let draftItemIdx = -1;
+    if (useDraft) {
+      draftItemIdx = p.draftInventory.findIndex(
+        (d) => d.kind === 'gadget' && d.itemId === payload.gadgetId
+      );
+      if (draftItemIdx === -1) {
+        return { ok: false, reason: 'You do not have that gadget in your drafted hand.' };
+      }
+    }
+
+    const res = validateGadgetPlacement({
+      gadgetId: payload.gadgetId,
+      position: payload.position,
+      rotationY: payload.rotationY,
+      track: this.track,
+      existingTraps: this.traps,
+      existingGadgets: this.gadgets,
+      settings: this.settings,
+      playerCredits: p.roundCredits,
+      skipCostCheck: useDraft,
+    });
+
+    if (!res.valid || !res.segment) {
+      return { ok: false, reason: res.reason, code: res.code };
+    }
+
+    const def = GADGET_REGISTRY[payload.gadgetId];
+    let consumedDraftItem: DraftInventoryItem | undefined;
+    if (useDraft) {
+      consumedDraftItem = p.draftInventory.splice(draftItemIdx, 1)[0];
+    } else if (!this.settings.unlimitedBudget) {
+      p.roundCredits -= def.cost;
+    }
+
+    const gadget: GadgetInstance = {
+      id: `gad_${crypto.randomUUID().slice(0, 8)}`,
+      gadgetId: payload.gadgetId,
+      ownerId: p.id,
+      ownerName: p.name,
+      ownerColor: p.avatarColor,
+      roundPlaced: this.round,
+      segmentId: res.segment.id,
+      position: {
+        x: payload.position.x,
+        y: res.resolvedY ?? payload.position.y,
+        z: payload.position.z,
+      },
+      rotationY: payload.rotationY,
+      trackProgress: res.trackProgress ?? 0.5,
+      sectionIndex: res.sectionIndex ?? 0,
+      phaseOffset: Math.random() * 3.14,
+    };
+
+    this.gadgets.push(gadget);
+    this.gadgetStates.set(gadget.id, createGadgetRuntimeState(gadget));
+    p.undoStack.push({ kind: 'gadget', gadget, consumedDraftItem });
+    p.redoStack = [];
+
+    this.emitToRoom('build:gadgetAdded', gadget);
+    this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+    if (useDraft) this.emitToRoom('room:state', this.getFullState());
+    return { ok: true, gadget, remainingCredits: p.roundCredits };
+  }
+
+  eraseItem(playerId: string, payload: EraseItemPayload): EraseItemResponse {
+    if (this.phase !== 'building') {
+      return { ok: false, reason: 'Eraser can only be used during the building phase.' };
+    }
+    if (this.settings.eraserUsesPerRound <= 0) {
+      return { ok: false, reason: 'Universal Eraser is disabled in room settings.' };
+    }
+    const p = this.players.get(playerId);
+    if (!p || p.isSpectator) {
+      return { ok: false, reason: 'Spectators cannot erase items.' };
+    }
+
+    const useDraft = this.usesDraftInventory();
+    let draftIdx = -1;
+    if (useDraft) {
+      draftIdx = p.draftInventory.findIndex((d) => d.kind === 'eraser');
+      if (draftIdx === -1) {
+        return { ok: false, reason: 'You do not have an Eraser in your drafted hand.' };
+      }
+    } else if (!this.settings.unlimitedBudget && p.roundCredits < this.settings.eraserCost) {
+      return {
+        ok: false,
+        reason: `Need ${this.settings.eraserCost} credits to use the Eraser.`,
+        remainingCredits: p.roundCredits,
+      };
+    }
+
+    const check = validateEraserTarget({
+      targetKind: payload.targetKind,
+      targetId: payload.targetId,
+      traps: this.traps,
+      gadgets: this.gadgets,
+    });
+    if (!check.valid) {
+      return { ok: false, reason: check.reason };
+    }
+
+    if (useDraft) {
+      p.draftInventory.splice(draftIdx, 1);
+    } else if (!this.settings.unlimitedBudget) {
+      p.roundCredits -= this.settings.eraserCost;
+    }
+
+    if (payload.targetKind === 'trap') {
+      const idx = this.traps.findIndex((t) => t.id === payload.targetId);
+      if (idx !== -1) this.traps.splice(idx, 1);
+      this.trapStates.delete(payload.targetId);
+      this.emitToRoom('build:trapRemoved', payload.targetId);
+    } else {
+      const idx = this.gadgets.findIndex((g) => g.id === payload.targetId);
+      if (idx !== -1) this.gadgets.splice(idx, 1);
+      this.gadgetStates.delete(payload.targetId);
+      this.emitToRoom('build:gadgetRemoved', payload.targetId);
+    }
+
+    this.emitToRoom('build:itemErased', {
+      targetKind: payload.targetKind,
+      targetId: payload.targetId,
+      targetName: check.targetName ?? 'Item',
+      ownerName: check.ownerName ?? 'Player',
+      eraserOwnerName: p.name,
+    });
+    this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+    if (useDraft) this.emitToRoom('room:state', this.getFullState());
+    return {
+      ok: true,
+      targetKind: payload.targetKind,
+      targetId: payload.targetId,
+      targetName: check.targetName,
+      ownerName: check.ownerName,
+      remainingCredits: p.roundCredits,
+    };
+  }
+
+  discardDraftItem(playerId: string, uid: string): { ok: boolean } {
+    if (this.phase !== 'building') return { ok: false };
+    const p = this.players.get(playerId);
+    if (!p) return { ok: false };
+    const idx = p.draftInventory.findIndex((d) => d.uid === uid);
+    if (idx === -1) return { ok: false };
+    p.draftInventory.splice(idx, 1);
+    this.emitToRoom('room:state', this.getFullState());
+    return { ok: true };
   }
 
   removeTrap(playerId: string, trapInstanceId: string): { ok: boolean; error?: string; remainingCredits?: number } {
@@ -729,12 +1091,55 @@ export class GameRoom {
     this.traps.splice(idx, 1);
     this.trapStates.delete(trapInstanceId);
     const def = TRAP_REGISTRY[trap.trapId];
-    if (def && !this.settings.unlimitedBudget) {
+    if (!this.usesDraftInventory() && def && !this.settings.unlimitedBudget) {
       p.roundCredits = Math.min(this.settings.trapBudget, p.roundCredits + def.cost);
+    } else if (this.usesDraftInventory()) {
+      p.draftInventory.push({
+        uid: `refund_${trap.id}`,
+        kind: 'trap',
+        itemId: trap.trapId,
+        placedCount: 0,
+      });
     }
 
     this.emitToRoom('build:trapRemoved', trapInstanceId);
     this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+    if (this.usesDraftInventory()) this.emitToRoom('room:state', this.getFullState());
+    return { ok: true, remainingCredits: p.roundCredits };
+  }
+
+  removeGadget(playerId: string, gadgetInstanceId: string): { ok: boolean; error?: string; remainingCredits?: number } {
+    if (this.phase !== 'building') {
+      return { ok: false, error: 'Can only remove gadgets during building phase.' };
+    }
+    const p = this.players.get(playerId);
+    if (!p) return { ok: false, error: 'Player not found.' };
+
+    const idx = this.gadgets.findIndex((g) => g.id === gadgetInstanceId);
+    if (idx === -1) return { ok: false, error: 'Gadget not found.' };
+
+    const gadget = this.gadgets[idx];
+    if (gadget.ownerId !== playerId || gadget.roundPlaced !== this.round) {
+      return { ok: false, error: 'You can only remove gadgets you placed this round.' };
+    }
+
+    this.gadgets.splice(idx, 1);
+    this.gadgetStates.delete(gadgetInstanceId);
+    const def = GADGET_REGISTRY[gadget.gadgetId];
+    if (!this.usesDraftInventory() && def && !this.settings.unlimitedBudget) {
+      p.roundCredits = Math.min(this.settings.trapBudget, p.roundCredits + def.cost);
+    } else if (this.usesDraftInventory()) {
+      p.draftInventory.push({
+        uid: `refund_${gadget.id}`,
+        kind: 'gadget',
+        itemId: gadget.gadgetId,
+        placedCount: 0,
+      });
+    }
+
+    this.emitToRoom('build:gadgetRemoved', gadgetInstanceId);
+    this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+    if (this.usesDraftInventory()) this.emitToRoom('room:state', this.getFullState());
     return { ok: true, remainingCredits: p.roundCredits };
   }
 
@@ -744,17 +1149,42 @@ export class GameRoom {
     if (!p || p.undoStack.length === 0) return { ok: false, remainingCredits: p?.roundCredits };
 
     const last = p.undoStack.pop()!;
-    const idx = this.traps.findIndex((t) => t.id === last.id);
-    if (idx !== -1) {
-      this.traps.splice(idx, 1);
-      this.trapStates.delete(last.id);
-      p.redoStack.push(last);
-      const def = TRAP_REGISTRY[last.trapId];
-      if (def && !this.settings.unlimitedBudget) {
-        p.roundCredits = Math.min(this.settings.trapBudget, p.roundCredits + def.cost);
+    if (last.kind === 'trap' && last.trap) {
+      const idx = this.traps.findIndex((t) => t.id === last.trap!.id);
+      if (idx !== -1) {
+        this.traps.splice(idx, 1);
+        this.trapStates.delete(last.trap.id);
+        p.redoStack.push(last);
+        if (last.consumedDraftItem) {
+          p.draftInventory.push(last.consumedDraftItem);
+        } else {
+          const def = TRAP_REGISTRY[last.trap.trapId];
+          if (def && !this.settings.unlimitedBudget) {
+            p.roundCredits = Math.min(this.settings.trapBudget, p.roundCredits + def.cost);
+          }
+        }
+        this.emitToRoom('build:trapRemoved', last.trap.id);
+        this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+        if (this.usesDraftInventory()) this.emitToRoom('room:state', this.getFullState());
       }
-      this.emitToRoom('build:trapRemoved', last.id);
-      this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+    } else if (last.kind === 'gadget' && last.gadget) {
+      const idx = this.gadgets.findIndex((g) => g.id === last.gadget!.id);
+      if (idx !== -1) {
+        this.gadgets.splice(idx, 1);
+        this.gadgetStates.delete(last.gadget.id);
+        p.redoStack.push(last);
+        if (last.consumedDraftItem) {
+          p.draftInventory.push(last.consumedDraftItem);
+        } else {
+          const def = GADGET_REGISTRY[last.gadget.gadgetId];
+          if (def && !this.settings.unlimitedBudget) {
+            p.roundCredits = Math.min(this.settings.trapBudget, p.roundCredits + def.cost);
+          }
+        }
+        this.emitToRoom('build:gadgetRemoved', last.gadget.id);
+        this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+        if (this.usesDraftInventory()) this.emitToRoom('room:state', this.getFullState());
+      }
     }
     return { ok: true, remainingCredits: p.roundCredits };
   }
@@ -764,25 +1194,66 @@ export class GameRoom {
     const p = this.players.get(playerId);
     if (!p || p.redoStack.length === 0) return { ok: false, remainingCredits: p?.roundCredits };
 
-    const trap = p.redoStack.pop()!;
-    const check = validateTrapPlacement({
-      trapId: trap.trapId,
-      position: trap.position,
-      rotationY: trap.rotationY,
-      track: this.track,
-      existingTraps: this.traps,
-      settings: this.settings,
-      playerCredits: p.roundCredits,
-    });
-    if (!check.valid) return { ok: false, remainingCredits: p.roundCredits };
+    const entry = p.redoStack.pop()!;
+    const useDraft = this.usesDraftInventory();
 
-    const def = TRAP_REGISTRY[trap.trapId];
-    if (def && !this.settings.unlimitedBudget) p.roundCredits -= def.cost;
-    this.traps.push(trap);
-    this.trapStates.set(trap.id, createTrapRuntimeState(trap));
-    p.undoStack.push(trap);
-    this.emitToRoom('build:trapAdded', trap);
-    this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+    if (entry.kind === 'trap' && entry.trap) {
+      const trap = entry.trap;
+      if (useDraft && entry.consumedDraftItem) {
+        const dIdx = p.draftInventory.findIndex((d) => d.uid === entry.consumedDraftItem!.uid);
+        if (dIdx === -1) return { ok: false, remainingCredits: p.roundCredits };
+        p.draftInventory.splice(dIdx, 1);
+      }
+      const check = validateTrapPlacement({
+        trapId: trap.trapId,
+        position: trap.position,
+        rotationY: trap.rotationY,
+        track: this.track,
+        existingTraps: this.traps,
+        existingGadgets: this.gadgets,
+        settings: this.settings,
+        playerCredits: p.roundCredits,
+        skipCostCheck: useDraft,
+      });
+      if (!check.valid) return { ok: false, remainingCredits: p.roundCredits };
+
+      const def = TRAP_REGISTRY[trap.trapId];
+      if (!useDraft && def && !this.settings.unlimitedBudget) p.roundCredits -= def.cost;
+      this.traps.push(trap);
+      this.trapStates.set(trap.id, createTrapRuntimeState(trap));
+      p.undoStack.push(entry);
+      this.emitToRoom('build:trapAdded', trap);
+      this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+      if (useDraft) this.emitToRoom('room:state', this.getFullState());
+    } else if (entry.kind === 'gadget' && entry.gadget) {
+      const gadget = entry.gadget;
+      if (useDraft && entry.consumedDraftItem) {
+        const dIdx = p.draftInventory.findIndex((d) => d.uid === entry.consumedDraftItem!.uid);
+        if (dIdx === -1) return { ok: false, remainingCredits: p.roundCredits };
+        p.draftInventory.splice(dIdx, 1);
+      }
+      const check = validateGadgetPlacement({
+        gadgetId: gadget.gadgetId,
+        position: gadget.position,
+        rotationY: gadget.rotationY,
+        track: this.track,
+        existingTraps: this.traps,
+        existingGadgets: this.gadgets,
+        settings: this.settings,
+        playerCredits: p.roundCredits,
+        skipCostCheck: useDraft,
+      });
+      if (!check.valid) return { ok: false, remainingCredits: p.roundCredits };
+
+      const def = GADGET_REGISTRY[gadget.gadgetId];
+      if (!useDraft && def && !this.settings.unlimitedBudget) p.roundCredits -= def.cost;
+      this.gadgets.push(gadget);
+      this.gadgetStates.set(gadget.id, createGadgetRuntimeState(gadget));
+      p.undoStack.push(entry);
+      this.emitToRoom('build:gadgetAdded', gadget);
+      this.emitToRoom('build:creditsUpdated', { playerId: p.id, credits: p.roundCredits });
+      if (useDraft) this.emitToRoom('room:state', this.getFullState());
+    }
     return { ok: true, remainingCredits: p.roundCredits };
   }
 
@@ -809,18 +1280,30 @@ export class GameRoom {
     this.phaseTimeLeftSec = 3.5;
     this.countdownLastSent = 4;
 
-    // Spawn vehicles on starting grid
+    // Spawn vehicles on starting grid with configured respawns & spawn protection
     this.vehicles.clear();
     let slot = 0;
     for (const p of this.players.values()) {
       if (p.isSpectator) continue;
-      const ctx = createInitialVehicleContext(p.id, slot++, this.track, p.customization);
+      const used = this.respawnsConsumedByPlayer.get(p.id) ?? 0;
+      const rem = Math.max(0, this.settings.respawnsPerRound - used);
+      const ctx = createInitialVehicleContext(p.id, slot++, this.track, p.customization, {
+        maxRespawns: rem,
+        spawnProtectionSec: this.settings.spawnProtectionSec,
+        playerName: p.name,
+      });
+      ctx.state.eliminated = this.eliminatedPlayers.has(p.id);
+      p.eliminated = ctx.state.eliminated;
+      p.remainingRespawns = rem;
       this.vehicles.set(p.id, ctx);
     }
 
-    // Reset trap states cleanly
+    // Reset trap & gadget runtime states cleanly
     for (const trap of this.traps) {
       this.trapStates.set(trap.id, createTrapRuntimeState(trap));
+    }
+    for (const gadget of this.gadgets) {
+      this.gadgetStates.set(gadget.id, createGadgetRuntimeState(gadget));
     }
 
     this.emitPhaseChanged();
@@ -848,19 +1331,59 @@ export class GameRoom {
     this.postFinishActive = false;
     this.postFinishTimeLeftSec = this.settings.postFinishGraceSec;
     this.snapshotTickCounter = 0;
+    this.snapshotSeq = 0;
+    this.simAccumulator = 0;
+    this.simLastTimeMs = performance.now();
+    this.tickRateWindowStartMs = this.simLastTimeMs;
+    this.tickRateWindowCount = 0;
+    this.measuredServerTickHz = 60;
+
+    for (const p of this.players.values()) {
+      p.inputQueue = [];
+    }
 
     this.emitPhaseChanged();
 
-    // Fixed 60 Hz simulation loop
+    // High-resolution fixed-timestep 60 Hz accumulator loop (avoids setInterval timer drift & clustering)
     this.simInterval = setInterval(() => {
-      this.stepSimulationTick();
-    }, 1000 / 60);
+      const now = performance.now();
+      const frameDt = Math.min(0.1, Math.max(0, (now - this.simLastTimeMs) / 1000));
+      this.simLastTimeMs = now;
+      this.simAccumulator += frameDt;
+
+      let steps = 0;
+      while (this.simAccumulator >= FIXED_DT && steps < 4) {
+        this.simAccumulator -= FIXED_DT;
+        this.stepSimulationTick();
+        steps += 1;
+        this.tickRateWindowCount += 1;
+      }
+
+      if (now - this.tickRateWindowStartMs >= 1000) {
+        this.measuredServerTickHz = Math.round(
+          (this.tickRateWindowCount * 1000) / Math.max(1, now - this.tickRateWindowStartMs)
+        );
+        this.tickRateWindowStartMs = now;
+        this.tickRateWindowCount = 0;
+      }
+    }, 4);
   }
 
   receiveInput(playerId: string, input: InputFrame): void {
     const p = this.players.get(playerId);
     if (!p || p.isSpectator) return;
+    if (input.seq <= p.latestInput.seq) return;
     p.latestInput = input;
+    p.inputQueue.push(input);
+    while (p.inputQueue.length > 24) {
+      const dropped = p.inputQueue.shift()!;
+      const head = p.inputQueue[0];
+      if (head) {
+        if (dropped.jump) head.jump = true;
+        if (dropped.usePowerUp) head.usePowerUp = true;
+        if (dropped.reset) head.reset = true;
+      }
+    }
   }
 
   manualTriggerTrap(playerId: string, trapInstanceId: string): void {
@@ -875,6 +1398,42 @@ export class GameRoom {
     const p = this.players.get(playerId);
     if (!p) return;
     this.emitToRoom('race:horn', { playerId, hornId: p.customization.hornId });
+  }
+
+  skipFall(playerId: string): void {
+    // Local cinematic fall presentation is skipped client-side; no authoritative respawn shortcut!
+    void playerId;
+  }
+
+  private formatDeathAttribution(
+    victimName: string,
+    cause: DeathCause,
+    eliminated: boolean,
+    remainingRespawns: number,
+    trapName?: string,
+    attackerName?: string
+  ): string {
+    const prefix = eliminated ? '[ELIMINATED] ' : '';
+    let base: string;
+    if (cause === 'trap' && trapName) {
+      base = attackerName
+        ? `${victimName} was knocked off by ${attackerName}'s ${trapName}`
+        : `${victimName} was hit by ${trapName}`;
+    } else if (cause === 'vehicle' && attackerName) {
+      base = `${victimName} was bumped off by ${attackerName}`;
+    } else if (cause === 'oil') {
+      base = `${victimName} spun on an oil slick`;
+    } else if (cause === 'ice') {
+      base = `${victimName} slid off the ice`;
+    } else if (cause === 'manual_reset') {
+      base = `${victimName} triggered a manual respawn`;
+    } else {
+      base = `${victimName} fell off the track`;
+    }
+    if (eliminated) {
+      return `${prefix}${base} — Out of respawns!`;
+    }
+    return `${base} (${remainingRespawns} left)`;
   }
 
   private stepSimulationTick(): void {
@@ -914,7 +1473,33 @@ export class GameRoom {
       }
     }
 
-    // 2. Step traps & record hits
+    // 2A. Step gadgets & collect Trap Jammer suppressions
+    const jammedTrapIds = new Set<string>();
+    const gadgetHits = stepGadgetsAndApplyEffects({
+      gadgets: this.gadgets,
+      gadgetStates: this.gadgetStates,
+      vehicles: activeVehicles,
+      track: this.track,
+      dt: FIXED_DT,
+      jammedTrapIdsOut: jammedTrapIds,
+      activeTrapPositions: this.traps.map((t) => ({ id: t.id, position: t.position })),
+    });
+    for (const gh of gadgetHits) {
+      const user = this.players.get(gh.userId);
+      const gDef = GADGET_REGISTRY[gh.gadgetId];
+      this.emitToRoom('race:gadgetEvent', {
+        gadgetInstanceId: gh.gadgetInstanceId,
+        gadgetId: gh.gadgetId,
+        gadgetName: gDef?.name ?? gh.gadgetId,
+        ownerId: gh.ownerId,
+        userId: gh.userId,
+        userName: user?.name ?? 'Racer',
+        position: gh.position,
+        word: gh.word,
+      });
+    }
+
+    // 2B. Step traps & record hits
     const trapHits = stepTrapsAndResolveHits({
       traps: this.traps,
       trapStates: this.trapStates,
@@ -923,6 +1508,8 @@ export class GameRoom {
       dt: FIXED_DT,
       friendlyTrapImmunity: this.settings.friendlyTrapImmunity,
       tempOils: this.tempOils,
+      jammedTrapIds,
+      elapsedMs: this.raceElapsedMs,
     });
 
     const nowMs = Date.now();
@@ -971,9 +1558,24 @@ export class GameRoom {
       const p = this.players.get(v.playerId);
       if (!p) continue;
 
-      const input = p.isBot
-        ? computeBotInput(v.state, this.track, this.traps, this.botSeq)
-        : p.latestInput;
+      let input: InputFrame;
+      if (p.isBot) {
+        input = computeBotInput(v.state, this.track, this.traps, this.botSeq);
+      } else if (p.inputQueue.length > 0) {
+        input = p.inputQueue.shift()!;
+      } else {
+        // Hold steady analog controls while clearing one-shot edge triggers so jumps don't repeat
+        input = {
+          seq: p.latestInput.seq,
+          throttle: p.latestInput.throttle,
+          steer: p.latestInput.steer,
+          handbrake: p.latestInput.handbrake,
+          nitro: p.latestInput.nitro,
+          jump: false,
+          usePowerUp: false,
+          reset: false,
+        };
+      }
 
       if (input.usePowerUp && v.state.activePowerUp && this.settings.powerUpsEnabled) {
         activateVehiclePowerUp(v, activeVehicles, (pos, ownerId) => {
@@ -989,12 +1591,61 @@ export class GameRoom {
       stepVehiclePhysics(v, input, this.track, {
         dt: FIXED_DT,
         nitroStrength: this.settings.nitroStrength,
+        nitroEnabled: this.settings.nitroEnabled,
+        maxSpeedKmh: this.settings.maxSpeedKmh,
+        maxBoostedSpeedKmh: this.settings.maxBoostedSpeedKmh,
         jumpForce: this.settings.jumpForce,
         jumpCooldownSec: this.settings.jumpCooldownSec,
         respawnPenaltySec: this.settings.respawnPenaltySec,
+        spawnProtectionSec: this.settings.spawnProtectionSec,
+        unlimitedRespawns: false,
         raceElapsedMs: this.raceElapsedMs,
-        allowControl: true,
+        allowControl: !v.state.eliminated,
+        gadgets: this.gadgets,
+        gadgetStates: this.gadgetStates,
       });
+
+      // Emit authoritative death / fall / elimination attribution events
+      if (v.events.length > 0) {
+        const events = v.events.splice(0, v.events.length);
+        for (const ev of events) {
+          if (ev.type === 'fall') {
+            if (!ev.eliminated) {
+              this.respawnsConsumedByPlayer.set(
+                p.id,
+                (this.respawnsConsumedByPlayer.get(p.id) ?? 0) + 1
+              );
+            } else {
+              this.eliminatedPlayers.add(p.id);
+            }
+            p.eliminated = v.state.eliminated;
+            p.remainingRespawns = v.state.remainingRespawns;
+
+            const cause = ev.cause ?? 'fall';
+            const message = this.formatDeathAttribution(
+              p.name,
+              cause,
+              Boolean(ev.eliminated),
+              v.state.remainingRespawns,
+              ev.trapName,
+              ev.attackerName
+            );
+            this.emitToRoom('race:deathEvent', {
+              victimId: p.id,
+              victimName: p.name,
+              cause,
+              eliminated: Boolean(ev.eliminated),
+              remainingRespawns: v.state.remainingRespawns,
+              trapId: ev.trapId,
+              trapName: ev.trapName,
+              attackerId: ev.attackerId,
+              attackerName: ev.attackerName,
+              message,
+              timestampMs: Math.round(this.raceElapsedMs),
+            });
+          }
+        }
+      }
 
       if (v.state.finished && !this.postFinishActive) {
         this.postFinishActive = true;
@@ -1003,7 +1654,7 @@ export class GameRoom {
     }
 
     // 4. Vehicle-to-vehicle bumper collisions
-    resolveVehicleCollisions(activeVehicles, this.settings.vehicleCollisions);
+    resolveVehicleCollisions(activeVehicles, this.settings.vehicleCollisions, this.raceElapsedMs);
 
     // 5. Update race positions
     const sorted = [...activeVehicles].sort((a, b) => {
@@ -1012,6 +1663,8 @@ export class GameRoom {
       }
       if (a.state.finished) return -1;
       if (b.state.finished) return 1;
+      if (a.state.eliminated && !b.state.eliminated) return 1;
+      if (!a.state.eliminated && b.state.eliminated) return -1;
       return b.state.lapProgress - a.state.lapProgress;
     });
     sorted.forEach((v, idx) => {
@@ -1024,17 +1677,24 @@ export class GameRoom {
       this.broadcastSnapshot();
     }
 
-    // 7. Check end-of-round conditions
-    const allFinished = activeVehicles.length > 0 && activeVehicles.every((v) => v.state.finished);
-    const timeExpired = this.phaseTimeLeftSec <= 0 || (this.postFinishActive && this.postFinishTimeLeftSec <= 0);
-    if (allFinished || timeExpired) {
+    // 7. Check end-of-round conditions (all racers finished OR eliminated, or time expired)
+    const allFinishedOrOut =
+      activeVehicles.length > 0 &&
+      activeVehicles.every((v) => v.state.finished || v.state.eliminated);
+    const timeExpired =
+      this.phaseTimeLeftSec <= 0 ||
+      (this.postFinishActive && this.postFinishTimeLeftSec <= 0);
+    if (allFinishedOrOut || timeExpired) {
       this.endRound();
     }
   }
 
   private broadcastSnapshot(): void {
+    this.snapshotSeq += 1;
     const snapshot: WorldSnapshot = {
       serverTime: Date.now(),
+      snapshotSeq: this.snapshotSeq,
+      serverTickHz: this.measuredServerTickHz,
       phase: this.phase,
       round: this.round,
       totalRounds: this.settings.rounds,
@@ -1043,6 +1703,7 @@ export class GameRoom {
       postFinishTimeLeftSec: Math.ceil(this.postFinishTimeLeftSec),
       vehicles: Array.from(this.vehicles.values()).map((v) => v.state),
       trapStates: Array.from(this.trapStates.values()),
+      gadgetStates: Array.from(this.gadgetStates.values()),
       powerUpBoxes: this.powerUpBoxes,
     };
     this.emitToRoom('race:snapshot', snapshot);
@@ -1155,11 +1816,19 @@ export class GameRoom {
     this.round = 0;
     this.traps = [];
     this.trapStates.clear();
+    this.gadgets = [];
+    this.gadgetStates.clear();
+    this.draftState = null;
+    this.eliminatedPlayers.clear();
+    this.respawnsConsumedByPlayer.clear();
     this.vehicles.clear();
     for (const p of this.players.values()) {
       p.ready = false;
       p.totalScore = 0;
       p.roundCredits = this.settings.trapBudget;
+      p.draftInventory = [];
+      p.eliminated = false;
+      p.remainingRespawns = this.settings.respawnsPerRound;
     }
     this.emitToRoom('room:state', this.getFullState());
   }
@@ -1172,6 +1841,8 @@ export class GameRoom {
       phaseTimeLeftSec: Math.ceil(this.phaseTimeLeftSec),
       players: this.getPublicPlayerList(),
       traps: this.traps,
+      gadgets: this.gadgets,
+      draftState: this.draftState,
     });
   }
 

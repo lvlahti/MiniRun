@@ -324,16 +324,54 @@ export function createRouzRunServer(options?: {
       if (m) m.room.toggleMute(m.playerId, targetId);
     });
 
+    socket.on('draft:claimCard', (cardIndex, cb) => {
+      const m = socketMembership.get(socket.id);
+      if (!m) {
+        if (typeof cb === 'function') cb({ ok: false, reason: 'Not in a room.' });
+        return;
+      }
+      const res = m.room.claimDraftCard(m.playerId, cardIndex);
+      if (typeof cb === 'function') cb(res);
+    });
+
     socket.on('build:placeTrap', (payload, cb) => {
       const m = socketMembership.get(socket.id);
       if (!m) return cb({ ok: false, reason: 'Not in a room.' });
       cb(m.room.placeTrap(m.playerId, payload));
     });
 
+    socket.on('build:placeGadget', (payload, cb) => {
+      const m = socketMembership.get(socket.id);
+      if (!m) return cb({ ok: false, reason: 'Not in a room.' });
+      cb(m.room.placeGadget(m.playerId, payload));
+    });
+
     socket.on('build:removeTrap', (trapId, cb) => {
       const m = socketMembership.get(socket.id);
       if (!m) return cb({ ok: false, error: 'Not in a room.' });
       cb(m.room.removeTrap(m.playerId, trapId));
+    });
+
+    socket.on('build:removeGadget', (gadgetId, cb) => {
+      const m = socketMembership.get(socket.id);
+      if (!m) return cb({ ok: false, error: 'Not in a room.' });
+      cb(m.room.removeGadget(m.playerId, gadgetId));
+    });
+
+    socket.on('build:eraseItem', (payload, cb) => {
+      const m = socketMembership.get(socket.id);
+      if (!m) return cb({ ok: false, reason: 'Not in a room.' });
+      cb(m.room.eraseItem(m.playerId, payload));
+    });
+
+    socket.on('build:discardDraftItem', (uid, cb) => {
+      const m = socketMembership.get(socket.id);
+      if (!m) {
+        if (typeof cb === 'function') cb({ ok: false });
+        return;
+      }
+      const res = m.room.discardDraftItem(m.playerId, uid);
+      if (typeof cb === 'function') cb(res);
     });
 
     socket.on('build:undo', (cb) => {
@@ -366,6 +404,11 @@ export function createRouzRunServer(options?: {
     socket.on('race:horn', () => {
       const m = socketMembership.get(socket.id);
       if (m) m.room.triggerHorn(m.playerId);
+    });
+
+    socket.on('race:skipFall', () => {
+      const m = socketMembership.get(socket.id);
+      if (m) m.room.skipFall(m.playerId);
     });
 
     socket.on('chat:send', (text) => {

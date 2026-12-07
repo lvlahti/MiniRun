@@ -1,8 +1,26 @@
-import { BUILTIN_MAP_LIST, RoomSummary, createPresetSettings } from '@rouzrun/shared';
+import {
+  BUILTIN_MAP_LIST,
+  RESPAWN_PRESETS,
+  RoomSettings,
+  RoomSummary,
+  SPEED_PRESETS,
+  createPresetSettings,
+  getMapById,
+  recommendRaceDurationSec,
+} from '@rouzrun/shared';
 import { AudioManager } from '../audio/AudioManager.js';
 import { GameEngine, GraphicsQuality } from '../engine/GameEngine.js';
 import { DEFAULT_BINDINGS, InputManager, KeyBindings } from '../input/InputManager.js';
 import { NetworkClient } from '../network/NetworkClient.js';
+import { MapSelectorModal } from './MapSelectorModal.js';
+import { renderMapThumbnailDataUrl } from './MapThumbnailRenderer.js';
+import {
+  deleteRoomPreset,
+  duplicateRoomPreset,
+  getAllPresetsWithBuiltins,
+  renameRoomPreset,
+  saveNewRoomPreset,
+} from './RoomPresetsManager.js';
 import { showToast } from './Toast.js';
 
 export function openModal(html: string, onMount: (card: HTMLElement, close: () => void) => void): () => void {
@@ -24,80 +42,284 @@ export function openModal(html: string, onMount: (card: HTMLElement, close: () =
 
 export function openCreateRoomModal(params: {
   playerName: string;
+  audio: AudioManager;
   onCreate: (opts: {
     roomName: string;
     password: string;
     isPublic: boolean;
-    mapId: string;
-    rounds: number;
-    maxPlayers: number;
-    preset: 'casual' | 'competitive' | 'chaos' | 'beginner' | 'hardcore';
-    aiOpponents: number;
+    settings: Partial<RoomSettings>;
   }) => void;
 }): void {
+  let draftSettings: RoomSettings = createPresetSettings('casual', 'sky_islands');
+  const mapSelector = new MapSelectorModal(params.audio);
+
   openModal(
     `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
       <h2 style="margin:0;font-family:var(--font-display);color:var(--accent-yellow);">Create Party Room</h2>
       <button class="btn btn-dark btn-sm" id="m-close">✕</button>
     </div>
-    <div style="display:grid;gap:12px;">
-      <label>Room Name<input class="field-input" id="cr-name" value="${params.playerName}'s Sky Party" maxlength="30"/></label>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-        <label>Map
-          <select class="field-select" id="cr-map">
-            ${BUILTIN_MAP_LIST.map((m) => `<option value="${m.id}">${m.name} (${m.difficulty})</option>`).join('')}
-          </select>
-        </label>
-        <label>Preset
-          <select class="field-select" id="cr-preset">
-            <option value="casual">Casual (Balanced)</option>
-            <option value="competitive">Competitive (No PowerUps)</option>
-            <option value="chaos">Maximum Chaos (175 Credits)</option>
-            <option value="beginner">Beginner Friendly</option>
-            <option value="hardcore">Hardcore (6 Rounds)</option>
-          </select>
-        </label>
-      </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;">
-        <label>Rounds<input class="field-input" id="cr-rounds" type="number" min="1" max="12" value="5"/></label>
-        <label>Max Players<input class="field-input" id="cr-max" type="number" min="2" max="16" value="12"/></label>
-        <label>AI Bots<input class="field-input" id="cr-bots" type="number" min="0" max="6" value="0"/></label>
-      </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
-        <label>Password (Optional)<input class="field-input" id="cr-pass" type="password" placeholder="Leave blank for open"/></label>
-        <label>Visibility
-          <select class="field-select" id="cr-vis">
-            <option value="public">Public Room</option>
-            <option value="private">Private (Code Only)</option>
-          </select>
-        </label>
-      </div>
-      <button class="btn btn-green" id="cr-submit">🚀 Launch Room</button>
-    </div>
+    <div id="cr-body" style="display:grid;gap:10px;max-height:76vh;overflow-y:auto;padding-right:4px;"></div>
   `,
     (card, close) => {
+      card.style.width = 'min(660px, 95vw)';
       card.querySelector('#m-close')!.addEventListener('click', close);
-      card.querySelector('#cr-submit')!.addEventListener('click', () => {
-        const preset = (card.querySelector('#cr-preset') as HTMLSelectElement).value as
-          | 'casual'
-          | 'competitive'
-          | 'chaos'
-          | 'beginner'
-          | 'hardcore';
-        const presetDefaults = createPresetSettings(preset);
-        params.onCreate({
-          roomName: (card.querySelector('#cr-name') as HTMLInputElement).value.trim() || 'RouzRun Party',
-          password: (card.querySelector('#cr-pass') as HTMLInputElement).value,
-          isPublic: (card.querySelector('#cr-vis') as HTMLSelectElement).value === 'public',
-          mapId: (card.querySelector('#cr-map') as HTMLSelectElement).value,
-          rounds: Number((card.querySelector('#cr-rounds') as HTMLInputElement).value) || presetDefaults.rounds,
-          maxPlayers: Number((card.querySelector('#cr-max') as HTMLInputElement).value) || 12,
-          preset,
-          aiOpponents: Number((card.querySelector('#cr-bots') as HTMLInputElement).value) || 0,
+
+      const renderForm = () => {
+        const curMap = getMapById(draftSettings.mapId);
+        const thumb = renderMapThumbnailDataUrl(curMap, 200, 106);
+        const presets = getAllPresetsWithBuiltins();
+        const body = card.querySelector('#cr-body')!;
+
+        body.innerHTML = `
+          <details class="settings-section" open>
+            <summary>📁 Saved Room Presets</summary>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+              <select class="field-select" id="cr-preset-select" style="flex:1;min-width:180px;">
+                <option value="">-- Select a Built-In or Saved Preset --</option>
+                ${presets.map((p) => `<option value="${p.id}">${p.isBuiltin ? '★ ' : '💾 '}${p.name}</option>`).join('')}
+              </select>
+              <button class="btn btn-cyan btn-sm" id="cr-preset-save">Save Current</button>
+              <button class="btn btn-dark btn-sm" id="cr-preset-dup">Duplicate</button>
+              <button class="btn btn-dark btn-sm" id="cr-preset-ren">Rename</button>
+              <button class="btn btn-red btn-sm" id="cr-preset-del">Delete</button>
+            </div>
+          </details>
+
+          <details class="settings-section" open>
+            <summary>🗺 General & Arena Selection</summary>
+            <div style="display:grid;gap:8px;margin-top:8px;">
+              <label>Room Name<input class="field-input" id="cr-name" value="${params.playerName}'s Sky Party" maxlength="30"/></label>
+              <div style="display:flex;align-items:center;gap:12px;background:rgba(15,23,42,0.5);padding:8px;border-radius:12px;">
+                <img src="${thumb}" alt="${curMap.name}" style="width:120px;height:64px;border-radius:8px;object-fit:cover;"/>
+                <div style="flex:1;">
+                  <b>${curMap.name}</b> <span class="badge-chip">${(curMap.sizeCategory ?? 'small').toUpperCase()}</span>
+                  <div style="font-size:11.5px;color:var(--text-muted);">${curMap.routeLengthMeters ?? 550}m • ~${curMap.estimatedDurationSec ?? 40}s • ${curMap.difficulty}</div>
+                </div>
+                <button class="btn btn-primary btn-sm" id="cr-choose-map">🗺 Choose Map (${BUILTIN_MAP_LIST.length})</button>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+                <label>Max Players<input class="field-input" id="cr-max" type="number" min="2" max="16" value="${draftSettings.maxPlayers}"/></label>
+                <label>Rounds<input class="field-input" id="cr-rounds" type="number" min="1" max="12" value="${draftSettings.rounds}"/></label>
+                <label>AI Bots<input class="field-input" id="cr-bots" type="number" min="0" max="6" value="${draftSettings.aiOpponents}"/></label>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                <label>Password (Optional)<input class="field-input" id="cr-pass" type="password" placeholder="Open if blank"/></label>
+                <label>Visibility
+                  <select class="field-select" id="cr-vis">
+                    <option value="public" ${draftSettings.isPublic ? 'selected' : ''}>Public Room</option>
+                    <option value="private" ${!draftSettings.isPublic ? 'selected' : ''}>Private (Code Only)</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </details>
+
+          <details class="settings-section" open>
+            <summary>🎮 Mode & Party Draft</summary>
+            <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px;">
+              <label>Game Mode
+                <select class="field-select" id="cr-mode">
+                  <option value="party_draft" ${draftSettings.gameMode === 'party_draft' ? 'selected' : ''}>Party Draft (3×3 Pool)</option>
+                  <option value="free_build" ${draftSettings.gameMode === 'free_build' ? 'selected' : ''}>Free Build</option>
+                  <option value="trap_race" ${draftSettings.gameMode === 'trap_race' ? 'selected' : ''}>Classic Trap Race</option>
+                  <option value="classic_race" ${draftSettings.gameMode === 'classic_race' ? 'selected' : ''}>Pure Race</option>
+                  <option value="extreme_deathrun" ${draftSettings.gameMode === 'extreme_deathrun' ? 'selected' : ''}>Extreme Deathrun</option>
+                  <option value="time_trial" ${draftSettings.gameMode === 'time_trial' ? 'selected' : ''}>Time Trial</option>
+                </select>
+              </label>
+              <label>Draft Method
+                <select class="field-select" id="cr-draft-method">
+                  <option value="competitive" ${draftSettings.draftMethod === 'competitive' ? 'selected' : ''}>Competitive Fast Pick</option>
+                  <option value="turn_based" ${draftSettings.draftMethod === 'turn_based' ? 'selected' : ''}>Turn-Based Pick</option>
+                </select>
+              </label>
+              <label>Draft Timer (s)<input class="field-input" id="cr-draft-sec" type="number" min="6" max="45" value="${draftSettings.draftDurationSec}"/></label>
+            </div>
+          </details>
+
+          <details class="settings-section" open>
+            <summary>⚡ Speed & Physics (Max ${draftSettings.maxSpeedKmh} km/h)</summary>
+            <div style="display:grid;gap:8px;margin-top:8px;">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <input type="range" id="cr-spd-rng" min="30" max="180" step="5" value="${draftSettings.maxSpeedKmh}" style="flex:1;"/>
+                <input type="number" class="field-input" id="cr-spd-num" min="30" max="180" step="5" value="${draftSettings.maxSpeedKmh}" style="width:76px;padding:5px;"/>
+                <button class="btn btn-dark btn-xs spd-pre" data-spd="${SPEED_PRESETS.slow}">Slow 50</button>
+                <button class="btn btn-dark btn-xs spd-pre" data-spd="${SPEED_PRESETS.normal}">Normal 80</button>
+                <button class="btn btn-dark btn-xs spd-pre" data-spd="${SPEED_PRESETS.fast}">Fast 120</button>
+                <button class="btn btn-dark btn-xs spd-pre" data-spd="${SPEED_PRESETS.extreme}">Extreme 160</button>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end;">
+                <label>Max Boosted Speed (km/h)<input class="field-input" id="cr-bspd" type="number" min="30" max="220" step="5" value="${draftSettings.maxBoostedSpeedKmh}"/></label>
+                <label>Race Timer (s)<input class="field-input" id="cr-rsec" type="number" min="45" max="360" value="${draftSettings.raceDurationSec}"/></label>
+                <button class="btn btn-cyan btn-sm" id="cr-rec-timer">Recommended Timer</button>
+              </div>
+              <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
+                <input type="checkbox" id="cr-nitro" ${draftSettings.nitroEnabled ? 'checked' : ''}/> Nitro Boost Enabled
+              </label>
+            </div>
+          </details>
+
+          <details class="settings-section" open>
+            <summary>❤️ Respawns & Survival (<span id="cr-resp-sum">${draftSettings.respawnsPerRound}</span> / round)</summary>
+            <div style="display:grid;gap:8px;margin-top:8px;">
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+                <input type="range" id="cr-resp-rng" min="0" max="10" step="1" value="${draftSettings.respawnsPerRound}" style="flex:1;"/>
+                <b id="cr-resp-val" style="min-width:28px;text-align:center;">${draftSettings.respawnsPerRound}</b>
+                <button class="btn btn-dark btn-xs resp-pre" data-resp="${RESPAWN_PRESETS.hardcore}">Hardcore 0</button>
+                <button class="btn btn-dark btn-xs resp-pre" data-resp="${RESPAWN_PRESETS.hard}">Hard 1</button>
+                <button class="btn btn-dark btn-xs resp-pre" data-resp="${RESPAWN_PRESETS.normal}">Normal 3</button>
+                <button class="btn btn-dark btn-xs resp-pre" data-resp="${RESPAWN_PRESETS.casual}">Casual 10</button>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+                <label>Spawn Shield (sec)<input class="field-input" id="cr-shield" type="number" min="0" max="4" step="0.2" value="${draftSettings.spawnProtectionSec}"/></label>
+                <label>Build Timer (sec)<input class="field-input" id="cr-bsec" type="number" min="10" max="90" value="${draftSettings.buildDurationSec}"/></label>
+              </div>
+            </div>
+          </details>
+
+          <details class="settings-section">
+            <summary>💣 Traps, Gadgets & Chaos Rules</summary>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px;margin-top:8px;">
+              <label><input type="checkbox" id="cr-pu" ${draftSettings.powerUpsEnabled ? 'checked' : ''}/> Mystery Power-Ups</label>
+              <label><input type="checkbox" id="cr-tp" ${draftSettings.trapPersistence ? 'checked' : ''}/> Keep Traps Between Rounds</label>
+              <label><input type="checkbox" id="cr-gp" ${draftSettings.gadgetPersistence ? 'checked' : ''}/> Keep Gadgets Between Rounds</label>
+              <label><input type="checkbox" id="cr-col" ${draftSettings.vehicleCollisions ? 'checked' : ''}/> Car Bumping</label>
+              <label><input type="checkbox" id="cr-cine" ${draftSettings.cinematicFallsEnabled ? 'checked' : ''}/> Cinematic Falls</label>
+            </div>
+          </details>
+
+          <button class="btn btn-green" id="cr-submit" style="font-size:18px;padding:12px;">🚀 Launch Party Room</button>
+        `;
+
+        const readCurrentInputs = () => {
+          draftSettings.maxPlayers = Number((card.querySelector('#cr-max') as HTMLInputElement).value) || 12;
+          draftSettings.rounds = Number((card.querySelector('#cr-rounds') as HTMLInputElement).value) || 5;
+          draftSettings.aiOpponents = Number((card.querySelector('#cr-bots') as HTMLInputElement).value) || 0;
+          draftSettings.isPublic = (card.querySelector('#cr-vis') as HTMLSelectElement).value === 'public';
+          draftSettings.gameMode = (card.querySelector('#cr-mode') as HTMLSelectElement).value as RoomSettings['gameMode'];
+          draftSettings.draftMethod = (card.querySelector('#cr-draft-method') as HTMLSelectElement).value as RoomSettings['draftMethod'];
+          draftSettings.draftDurationSec = Number((card.querySelector('#cr-draft-sec') as HTMLInputElement).value) || 15;
+          draftSettings.maxSpeedKmh = Number((card.querySelector('#cr-spd-num') as HTMLInputElement).value) || 80;
+          draftSettings.maxBoostedSpeedKmh = Number((card.querySelector('#cr-bspd') as HTMLInputElement).value) || 110;
+          draftSettings.raceDurationSec = Number((card.querySelector('#cr-rsec') as HTMLInputElement).value) || 120;
+          draftSettings.nitroEnabled = (card.querySelector('#cr-nitro') as HTMLInputElement).checked;
+          draftSettings.respawnsPerRound = Number((card.querySelector('#cr-resp-rng') as HTMLInputElement).value);
+          draftSettings.spawnProtectionSec = Number((card.querySelector('#cr-shield') as HTMLInputElement).value) || 1.2;
+          draftSettings.buildDurationSec = Number((card.querySelector('#cr-bsec') as HTMLInputElement).value) || 25;
+          draftSettings.powerUpsEnabled = (card.querySelector('#cr-pu') as HTMLInputElement).checked;
+          draftSettings.trapPersistence = (card.querySelector('#cr-tp') as HTMLInputElement).checked;
+          draftSettings.gadgetPersistence = (card.querySelector('#cr-gp') as HTMLInputElement).checked;
+          draftSettings.vehicleCollisions = (card.querySelector('#cr-col') as HTMLInputElement).checked;
+          draftSettings.cinematicFallsEnabled = (card.querySelector('#cr-cine') as HTMLInputElement).checked;
+        };
+
+        card.querySelector('#cr-choose-map')!.addEventListener('click', () => {
+          readCurrentInputs();
+          mapSelector.open(draftSettings.mapId, (mapId) => {
+            draftSettings.mapId = mapId;
+            renderForm();
+          });
         });
-        close();
-      });
+
+        // Speed slider sync
+        const spdRng = card.querySelector('#cr-spd-rng') as HTMLInputElement;
+        const spdNum = card.querySelector('#cr-spd-num') as HTMLInputElement;
+        const bSpd = card.querySelector('#cr-bspd') as HTMLInputElement;
+        const setSpeed = (val: number) => {
+          const clamped = Math.max(30, Math.min(180, Math.round(val / 5) * 5));
+          spdRng.value = String(clamped);
+          spdNum.value = String(clamped);
+          bSpd.value = String(Math.round(clamped * 1.38));
+          draftSettings.maxSpeedKmh = clamped;
+          draftSettings.maxBoostedSpeedKmh = Math.round(clamped * 1.38);
+        };
+        spdRng.addEventListener('input', () => setSpeed(Number(spdRng.value)));
+        spdNum.addEventListener('change', () => setSpeed(Number(spdNum.value)));
+        card.querySelectorAll('.spd-pre').forEach((btn) =>
+          btn.addEventListener('click', () => setSpeed(Number((btn as HTMLElement).dataset.spd)))
+        );
+
+        card.querySelector('#cr-rec-timer')!.addEventListener('click', () => {
+          readCurrentInputs();
+          const m = getMapById(draftSettings.mapId);
+          const rec = recommendRaceDurationSec(m.routeLengthMeters ?? 600, draftSettings.maxSpeedKmh);
+          (card.querySelector('#cr-rsec') as HTMLInputElement).value = String(rec);
+          showToast(`Recommended Race Timer set to ${rec}s`, 'success');
+        });
+
+        const respRng = card.querySelector('#cr-resp-rng') as HTMLInputElement;
+        const respVal = card.querySelector('#cr-resp-val')!;
+        const respSum = card.querySelector('#cr-resp-sum');
+        const setResp = (v: number) => {
+          respRng.value = String(v);
+          respVal.textContent = String(v);
+          if (respSum) respSum.textContent = String(v);
+          draftSettings.respawnsPerRound = v;
+        };
+        respRng.addEventListener('input', () => setResp(Number(respRng.value)));
+        card.querySelectorAll('.resp-pre').forEach((btn) =>
+          btn.addEventListener('click', () => setResp(Number((btn as HTMLElement).dataset.resp)))
+        );
+
+        // Preset controls
+        const presetSel = card.querySelector('#cr-preset-select') as HTMLSelectElement;
+        presetSel.addEventListener('change', () => {
+          const id = presetSel.value;
+          const found = presets.find((p) => p.id === id);
+          if (found) {
+            draftSettings = { ...draftSettings, ...found.settings };
+            renderForm();
+            showToast(`Loaded "${found.name}"`, 'success');
+          }
+        });
+        card.querySelector('#cr-preset-save')!.addEventListener('click', () => {
+          readCurrentInputs();
+          const nm = window.prompt('Preset name:');
+          if (nm) {
+            saveNewRoomPreset(nm, draftSettings);
+            renderForm();
+            showToast(`Saved preset "${nm}"`, 'success');
+          }
+        });
+        card.querySelector('#cr-preset-dup')!.addEventListener('click', () => {
+          if (!presetSel.value) return showToast('Select a preset first.', 'error');
+          duplicateRoomPreset(presetSel.value);
+          renderForm();
+        });
+        card.querySelector('#cr-preset-ren')!.addEventListener('click', () => {
+          if (!presetSel.value || presetSel.value.startsWith('builtin_')) {
+            return showToast('Select a custom saved preset to rename.', 'error');
+          }
+          const nm = window.prompt('New preset name:');
+          if (nm) {
+            renameRoomPreset(presetSel.value, nm);
+            renderForm();
+          }
+        });
+        card.querySelector('#cr-preset-del')!.addEventListener('click', () => {
+          if (!presetSel.value || presetSel.value.startsWith('builtin_')) {
+            return showToast('Built-in presets cannot be deleted.', 'error');
+          }
+          deleteRoomPreset(presetSel.value);
+          renderForm();
+        });
+
+        card.querySelector('#cr-submit')!.addEventListener('click', () => {
+          readCurrentInputs();
+          const roomName = (card.querySelector('#cr-name') as HTMLInputElement).value.trim() || 'MiniRun Party';
+          const password = (card.querySelector('#cr-pass') as HTMLInputElement).value;
+          params.onCreate({
+            roomName,
+            password,
+            isPublic: draftSettings.isPublic,
+            settings: draftSettings,
+          });
+          close();
+        });
+      };
+
+      renderForm();
     }
   );
 }
@@ -135,7 +357,7 @@ export function openRoomBrowserModal(
           <div class="player-row">
             <div>
               <strong>${r.name}</strong> ${r.hasPassword ? '🔒' : ''}
-              <div style="font-size:12px;color:var(--text-muted);">${r.mapId} • ${r.phase} • Code: <b>${r.code}</b></div>
+              <div style="font-size:12px;color:var(--text-muted);">${r.mapId} • ${r.gameMode} • Code: <b>${r.code}</b></div>
             </div>
             <div style="display:flex;align-items:center;gap:10px;">
               <span>${r.playerCount}/${r.maxPlayers}</span>
@@ -194,22 +416,37 @@ export function openSettingsModal(
               <option value="ultra" ${engine.quality === 'ultra' ? 'selected' : ''}>Ultra</option>
             </select>
           </label>
-          <label>Camera Distance (${engine.camCtrl.distanceMultiplier.toFixed(1)}x)
-            <input type="range" id="set-camdist" min="0.7" max="1.5" step="0.1" value="${engine.camCtrl.distanceMultiplier}" style="width:100%"/>
+          <label>Base Camera FOV (<span id="set-fov-val">${engine.camCtrl.baseFov}</span>°)
+            <input type="range" id="set-fov" min="55" max="90" step="1" value="${engine.camCtrl.baseFov}" style="width:100%"/>
+          </label>
+          <label>Chase Zoom (<span id="set-zoom-val">${engine.camCtrl.getZoomScale().toFixed(2)}</span>x • Wheel adjusts)
+            <input type="range" id="set-camdist" min="0.65" max="1.85" step="0.05" value="${engine.camCtrl.getZoomScale()}" style="width:100%"/>
+          </label>
+          <label>Camera Shake (<span id="set-shake-val">${Math.round(engine.camCtrl.shakeIntensity * 100)}</span>%)
+            <input type="range" id="set-shake" min="0" max="1.5" step="0.05" value="${engine.camCtrl.shakeIntensity}" style="width:100%"/>
           </label>
         </div>
-        <label style="display:flex;align-items:center;gap:8px;margin-top:8px;">
-          <input type="checkbox" id="set-redmotion" ${engine.camCtrl.reducedMotion ? 'checked' : ''}/> Reduced Camera Motion & Shake
-        </label>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:13px;">
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-redmotion" ${engine.camCtrl.reducedMotion ? 'checked' : ''}/> Reduced Camera Motion
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-cinefall" ${engine.camCtrl.cinematicFallsEnabled ? 'checked' : ''}/> Cinematic Void Falls
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-cineslow" ${engine.camCtrl.cinematicSlowMoEnabled ? 'checked' : ''}/> Dramatic Fall Slow-Mo
+          </label>
+        </div>
       </div>
 
       <div>
         <h3 style="margin:0 0 8px;">Audio Channels</h3>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <label>Master (${Math.round(s.master * 100)}%)<input type="range" id="aud-master" min="0" max="1" step="0.05" value="${s.master}" style="width:100%"/></label>
-          <label>Music (${Math.round(s.music * 100)}%)<input type="range" id="aud-music" min="0" max="1" step="0.05" value="${s.music}" style="width:100%"/></label>
-          <label>SFX (${Math.round(s.sfx * 100)}%)<input type="range" id="aud-sfx" min="0" max="1" step="0.05" value="${s.sfx}" style="width:100%"/></label>
-          <label>Engine (${Math.round(s.engine * 100)}%)<input type="range" id="aud-engine" min="0" max="1" step="0.05" value="${s.engine}" style="width:100%"/></label>
+          <label>Master (<span id="aud-master-val">${Math.round(s.master * 100)}</span>%)<input type="range" id="aud-master" min="0" max="1" step="0.05" value="${s.master}" style="width:100%"/></label>
+          <label>Engine (<span id="aud-engine-val">${Math.round(s.engine * 100)}</span>%)<input type="range" id="aud-engine" min="0" max="1" step="0.05" value="${s.engine}" style="width:100%"/></label>
+          <label>Environment (<span id="aud-env-val">${Math.round((s.environment ?? 0.68) * 100)}</span>%)<input type="range" id="aud-env" min="0" max="1" step="0.05" value="${s.environment ?? 0.68}" style="width:100%"/></label>
+          <label>SFX (<span id="aud-sfx-val">${Math.round(s.sfx * 100)}</span>%)<input type="range" id="aud-sfx" min="0" max="1" step="0.05" value="${s.sfx}" style="width:100%"/></label>
+          <label>Music (<span id="aud-music-val">${Math.round(s.music * 100)}</span>%)<input type="range" id="aud-music" min="0" max="1" step="0.05" value="${s.music}" style="width:100%"/></label>
         </div>
       </div>
 
@@ -225,23 +462,57 @@ export function openSettingsModal(
       card.querySelector('#set-qual')!.addEventListener('change', (e) => {
         engine.applyQuality((e.target as HTMLSelectElement).value as GraphicsQuality);
       });
+      card.querySelector('#set-fov')!.addEventListener('input', (e) => {
+        const v = Number((e.target as HTMLInputElement).value);
+        engine.camCtrl.setBaseFov(v);
+        const lbl = card.querySelector('#set-fov-val');
+        if (lbl) lbl.textContent = String(v);
+      });
       card.querySelector('#set-camdist')!.addEventListener('input', (e) => {
-        engine.camCtrl.distanceMultiplier = Number((e.target as HTMLInputElement).value);
+        const target = Number((e.target as HTMLInputElement).value);
+        const diff = target - engine.camCtrl.getZoomScale();
+        engine.camCtrl.adjustRaceZoom(diff / 0.0009);
+        const lbl = card.querySelector('#set-zoom-val');
+        if (lbl) lbl.textContent = target.toFixed(2);
       });
       card.querySelector('#set-redmotion')!.addEventListener('change', (e) => {
         engine.camCtrl.reducedMotion = (e.target as HTMLInputElement).checked;
       });
+      const updateFallPrefs = () => {
+        const cf = (card.querySelector('#set-cinefall') as HTMLInputElement).checked;
+        const cs = (card.querySelector('#set-cineslow') as HTMLInputElement).checked;
+        engine.camCtrl.setCinematicFallPrefs(cf, cs);
+      };
+      card.querySelector('#set-cinefall')!.addEventListener('change', updateFallPrefs);
+      card.querySelector('#set-cineslow')!.addEventListener('change', updateFallPrefs);
+      card.querySelector('#set-shake')!.addEventListener('input', (e) => {
+        const v = Number((e.target as HTMLInputElement).value);
+        engine.camCtrl.shakeIntensity = v;
+        const lbl = card.querySelector('#set-shake-val');
+        if (lbl) lbl.textContent = String(Math.round(v * 100));
+      });
 
       const syncAudio = () => {
+        const master = Number((card.querySelector('#aud-master') as HTMLInputElement).value);
+        const music = Number((card.querySelector('#aud-music') as HTMLInputElement).value);
+        const sfx = Number((card.querySelector('#aud-sfx') as HTMLInputElement).value);
+        const engineVol = Number((card.querySelector('#aud-engine') as HTMLInputElement).value);
+        const environment = Number((card.querySelector('#aud-env') as HTMLInputElement).value);
+        (card.querySelector('#aud-master-val') as HTMLElement).textContent = String(Math.round(master * 100));
+        (card.querySelector('#aud-engine-val') as HTMLElement).textContent = String(Math.round(engineVol * 100));
+        (card.querySelector('#aud-env-val') as HTMLElement).textContent = String(Math.round(environment * 100));
+        (card.querySelector('#aud-sfx-val') as HTMLElement).textContent = String(Math.round(sfx * 100));
+        (card.querySelector('#aud-music-val') as HTMLElement).textContent = String(Math.round(music * 100));
         audio.saveSettings({
-          master: Number((card.querySelector('#aud-master') as HTMLInputElement).value),
-          music: Number((card.querySelector('#aud-music') as HTMLInputElement).value),
-          sfx: Number((card.querySelector('#aud-sfx') as HTMLInputElement).value),
-          engine: Number((card.querySelector('#aud-engine') as HTMLInputElement).value),
+          master,
+          music,
+          sfx,
+          engine: engineVol,
+          environment,
           ui: audio.settings.ui,
         });
       };
-      ['#aud-master', '#aud-music', '#aud-sfx', '#aud-engine'].forEach((id) =>
+      ['#aud-master', '#aud-music', '#aud-sfx', '#aud-engine', '#aud-env'].forEach((id) =>
         card.querySelector(id)!.addEventListener('input', syncAudio)
       );
 
@@ -345,7 +616,7 @@ export function openProfileAndLeaderboardModal(net: NetworkClient, playerId: str
           </div>
         `;
       } catch {
-        body.innerHTML = `<div style="color:var(--text-muted);">Connect to the RouzRun server to view online profile & leaderboard.</div>`;
+        body.innerHTML = `<div style="color:var(--text-muted);">Connect to the MiniRun server to view online profile & leaderboard.</div>`;
       }
     }
   );
@@ -355,14 +626,14 @@ export function openHowToPlayModal(): void {
   openModal(
     `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-      <h2 style="margin:0;font-family:var(--font-display);color:var(--accent-cyan);">How to Play RouzRun</h2>
+      <h2 style="margin:0;font-family:var(--font-display);color:var(--accent-cyan);">How to Play MiniRun</h2>
       <button class="btn btn-dark btn-sm" id="m-close">✕</button>
     </div>
     <div style="display:grid;gap:10px;font-size:14px;line-height:1.5;">
-      <p><b>1. BUILD:</b> Every round starts with 30 seconds to place hilarious traps using your 100 credits. Left-click to place, <b>Q/E</b> to rotate, Right-drag to orbit, Wheel to zoom. Green = fair & valid!</p>
-      <p><b>2. DRIVE:</b> <b>WASD / Arrows</b> to drive, <b>Space</b> to Jump over floor traps, <b>Left Ctrl</b> to Drift (charges Nitro!), <b>Left Shift</b> for Nitro, <b>E</b> to fire Mystery Power-Ups, <b>R</b> to reset, <b>C</b> to switch camera, <b>H</b> for horn!</p>
-      <p><b>3. SABOTAGE & FINISH:</b> Everyone drives through all traps — including their own! Catching opponents earns +10 pts, <b>ONLY if you also reach the finish line!</b></p>
-      <p><b>4. FAIRNESS GUARANTEE:</b> Start, Finish, Checkpoints, and Ramps are protected, and the validator always keeps a navigable lane or timing window open.</p>
+      <p><b>1. PARTY DRAFT:</b> Race or take turns claiming cards from a shared 3×3 pool: 4 Traps (Red), 4 Helpful Gadgets (Blue-Green), and 1 Universal Eraser (Purple) in the center!</p>
+      <p><b>2. BUILD:</b> Place traps, helpful ramps/boosters, or use the Eraser to remove ANY obstacle! Right-drag to orbit, <b>Q/E</b> to rotate, Wheel to zoom. Green = valid!</p>
+      <p><b>3. DRIVE & SURVIVE:</b> <b>WASD / Arrows</b> to drive, <b>Space</b> to Jump, <b>Left Ctrl</b> to Drift, <b>Left Shift</b> for Nitro, <b>R</b> to Reset, <b>C</b> for Camera, <b>Wheel</b> to adjust follow distance! Watch your Respawns — run out and you spectate until next round!</p>
+      <p><b>4. SANDBOX PRACTICE:</b> Jump into Solo Sandbox anytime for unlimited traps, gadgets, and instant Build ↔ Drive switching across all 9 floating arenas.</p>
     </div>
   `,
     (card, close) => card.querySelector('#m-close')!.addEventListener('click', close)

@@ -359,6 +359,350 @@ export function createTrapVisual(
       root.add(base, arch, vortex);
       break;
     }
+
+    // --- NEW TRAPS (#21 - #40) ---
+    case 'pendulum_arm': {
+      const frame = new THREE.Mesh(new THREE.TorusGeometry(3.1, 0.28, 10, 20, Math.PI), baseMat);
+      frame.position.y = 0.3;
+      const armPivot = new THREE.Group();
+      armPivot.position.y = 3.2;
+      const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 2.3, 10), mat('#cbd5e1'));
+      rod.position.y = -1.15;
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.0, 1.1), mat('#fb7185'));
+      pad.position.y = -2.35;
+      pad.castShadow = true;
+      armPivot.add(rod, pad);
+      movingPart = armPivot;
+      root.add(frame, armPivot);
+      break;
+    }
+
+    case 'seesaw_road': {
+      const fulcrum = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.7, 0.7, 3), hazardMat);
+      fulcrum.rotation.z = Math.PI / 2;
+      fulcrum.position.y = 0.35;
+      const plank = new THREE.Group();
+      plank.position.y = 0.65;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.24, 6.4), mat('#f59e0b'));
+      deck.receiveShadow = true;
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.26, 6.42), mat('#fef3c7'));
+      plank.add(deck, stripe);
+      movingPart = plank;
+      root.add(fulcrum, plank);
+      break;
+    }
+
+    case 'punching_floor': {
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.18, 3.6), hazardMat);
+      plate.position.y = 0.09;
+      const fist = new THREE.Group();
+      fist.position.y = 0.12;
+      const piston = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 1.5, 12), mat('#94a3b8'));
+      piston.position.y = -0.6;
+      const glove = new THREE.Mesh(new THREE.SphereGeometry(0.95, 14, 12), mat('#ef4444'));
+      glove.scale.set(1.1, 0.85, 1.1);
+      glove.position.y = 0.35;
+      glove.castShadow = true;
+      fist.add(piston, glove);
+      movingPart = fist;
+      root.add(plate, fist);
+      break;
+    }
+
+    case 'giant_bubble': {
+      const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(1.0, 1.3, 0.4, 14), mat('#38bdf8'));
+      nozzle.position.y = 0.2;
+      const bubble = new THREE.Mesh(
+        new THREE.SphereGeometry(1.7, 20, 16),
+        new THREE.MeshStandardMaterial({
+          color: '#7dd3fc',
+          roughness: 0.08,
+          metalness: 0.15,
+          transparent: true,
+          opacity: 0.55,
+        })
+      );
+      bubble.position.y = 1.9;
+      movingPart = bubble;
+      root.add(nozzle, bubble);
+      break;
+    }
+
+    case 'sticky_slime': {
+      const blob = new THREE.Mesh(
+        new THREE.CircleGeometry(3.2, 22),
+        new THREE.MeshStandardMaterial({ color: '#84cc16', roughness: 0.25, metalness: 0.05 })
+      );
+      blob.rotation.x = -Math.PI / 2;
+      blob.position.y = 0.08;
+      const bubbles = new THREE.Group();
+      for (let i = 0; i < 4; i++) {
+        const b = new THREE.Mesh(new THREE.SphereGeometry(0.35 + (i % 2) * 0.15, 10, 8), mat('#bef264'));
+        b.position.set(Math.cos(i * 1.6) * 1.4, 0.15, Math.sin(i * 1.6) * 1.4);
+        bubbles.add(b);
+      }
+      movingPart = bubbles;
+      root.add(blob, bubbles);
+      break;
+    }
+
+    case 'reverse_controls': {
+      const pad = new THREE.Mesh(
+        new THREE.CylinderGeometry(2.6, 2.8, 0.2, 24),
+        new THREE.MeshStandardMaterial({ color: '#6d28d9', roughness: 0.35 })
+      );
+      pad.position.y = 0.1;
+      const halo = new THREE.Mesh(
+        new THREE.TorusGeometry(2.1, 0.18, 10, 24),
+        new THREE.MeshBasicMaterial({ color: '#e879f9' })
+      );
+      halo.rotation.x = Math.PI / 2;
+      halo.position.y = 1.25;
+      const arrows = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.22, 0.5), mat('#fde047'));
+      arrows.position.y = 1.25;
+      const pivot = new THREE.Group();
+      pivot.add(halo, arrows);
+      movingPart = pivot;
+      root.add(pad, pivot);
+      break;
+    }
+
+    case 'thunder_cloud': {
+      const emitter = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 1.0, 0.25, 12), baseMat);
+      emitter.position.y = 0.12;
+      const cloud = new THREE.Group();
+      cloud.position.y = 4.2;
+      const cMat = mat('#64748b', 0.9, 0.02);
+      for (const [cx, cy, cz, cr] of [
+        [0, 0, 0, 1.15],
+        [-0.95, -0.15, 0.1, 0.85],
+        [0.95, -0.15, -0.1, 0.88],
+      ]) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(cr, 12, 10), cMat);
+        puff.position.set(cx, cy, cz);
+        cloud.add(puff);
+      }
+      warningMat = new THREE.MeshBasicMaterial({ color: '#fde047', transparent: true, opacity: 0.85 });
+      const bolt = new THREE.Mesh(new THREE.ConeGeometry(0.45, 3.6, 5), warningMat);
+      bolt.rotation.x = Math.PI;
+      bolt.position.y = -2.0;
+      cloud.add(bolt);
+      movingPart = cloud;
+      secondaryPart = bolt;
+      root.add(emitter, cloud);
+      break;
+    }
+
+    case 'water_cannon': {
+      const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 1.0, 0.8, 14), mat('#0284c7'));
+      turret.position.y = 0.4;
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.55, 2.0, 12), mat('#38bdf8'));
+      barrel.rotation.z = Math.PI / 2.2;
+      barrel.position.set(0.5, 1.05, 0);
+      const jet = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.32, 0.65, 5.2, 12),
+        new THREE.MeshBasicMaterial({ color: '#bae6fd', transparent: true, opacity: 0.72 })
+      );
+      jet.rotation.z = Math.PI / 2;
+      jet.position.set(3.2, 1.05, 0);
+      movingPart = jet;
+      root.add(turret, barrel, jet);
+      break;
+    }
+
+    case 'giant_vacuum': {
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.35, 1.9, 14), mat('#ec4899'));
+      body.position.y = 0.95;
+      const nozzle = new THREE.Mesh(new THREE.ConeGeometry(1.4, 1.6, 16, 1, true), mat('#f472b6', 0.35, 0.3));
+      nozzle.rotation.z = -Math.PI / 2;
+      nozzle.position.set(1.2, 1.15, 0);
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(2.3, 0.12, 8, 22),
+        new THREE.MeshBasicMaterial({ color: '#fbcfe8', transparent: true, opacity: 0.65 })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.3;
+      movingPart = ring;
+      root.add(body, nozzle, ring);
+      break;
+    }
+
+    case 'popup_pillars': {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.16, 2.4), hazardMat);
+      base.position.y = 0.08;
+      const pillars = new THREE.Group();
+      for (let i = -1; i <= 1; i++) {
+        const p = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.62, 2.2, 12), mat('#f97316'));
+        p.position.set(i * 1.9, 1.1, 0);
+        p.castShadow = true;
+        pillars.add(p);
+      }
+      movingPart = pillars;
+      root.add(base, pillars);
+      break;
+    }
+
+    case 'disappearing_tiles': {
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.16, 5.6), baseMat);
+      frame.position.y = 0.08;
+      const tiles = new THREE.Group();
+      for (let ix = -1; ix <= 1; ix += 2) {
+        for (let iz = -1; iz <= 1; iz += 2) {
+          const tile = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.24, 2.4), mat('#22d3ee'));
+          tile.position.set(ix * 1.35, 0.22, iz * 1.35);
+          tiles.add(tile);
+        }
+      }
+      movingPart = tiles;
+      root.add(frame, tiles);
+      break;
+    }
+
+    case 'domino_chain': {
+      const row = new THREE.Group();
+      for (let i = 0; i < 4; i++) {
+        const dom = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.1, 0.34), mat(i % 2 === 0 ? '#f8fafc' : '#334155'));
+        dom.position.set(-1.5 + i * 1.0, 1.05, 0);
+        dom.castShadow = true;
+        row.add(dom);
+      }
+      movingPart = row;
+      root.add(row);
+      break;
+    }
+
+    case 'pinball_bumpers': {
+      const group = new THREE.Group();
+      for (const [bx, bz, col] of [
+        [-1.6, -1.0, '#f43f5e'],
+        [1.6, -1.0, '#3b82f6'],
+        [0, 1.3, '#facc15'],
+      ] as Array<[number, number, string]>) {
+        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.78, 0.9, 16), mat(col, 0.25, 0.2));
+        cap.position.set(bx, 0.45, bz);
+        cap.castShadow = true;
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.15, 8, 18), mat('#ffffff'));
+        ring.rotation.x = Math.PI / 2;
+        ring.position.set(bx, 0.85, bz);
+        group.add(cap, ring);
+      }
+      movingPart = group;
+      root.add(group);
+      break;
+    }
+
+    case 'rotating_turntable': {
+      const disc = new THREE.Group();
+      disc.position.y = 0.12;
+      const plate = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 3.6, 0.22, 24), mat('#8b5cf6'));
+      const cross1 = new THREE.Mesh(new THREE.BoxGeometry(6.2, 0.26, 0.65), mat('#f472b6'));
+      const cross2 = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.26, 6.2), mat('#fde047'));
+      disc.add(plate, cross1, cross2);
+      movingPart = disc;
+      root.add(disc);
+      break;
+    }
+
+    case 'mini_tornado': {
+      const funnel = new THREE.Group();
+      for (let i = 0; i < 4; i++) {
+        const r = 0.65 + i * 0.48;
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(r, 0.16, 8, 20),
+          new THREE.MeshBasicMaterial({ color: '#cbd5e1', transparent: true, opacity: 0.78 })
+        );
+        ring.rotation.x = Math.PI / 2;
+        ring.position.y = 0.4 + i * 0.95;
+        funnel.add(ring);
+      }
+      movingPart = funnel;
+      root.add(funnel);
+      break;
+    }
+
+    case 'bouncy_road_trap': {
+      const matPad = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.32, 5.2), mat('#ec4899'));
+      matPad.position.y = 0.16;
+      const top = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.3, 0.2, 18), mat('#fef08a'));
+      top.position.y = 0.36;
+      movingPart = top;
+      root.add(matPad, top);
+      break;
+    }
+
+    case 'railroad_crossing': {
+      const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 2.2, 10), baseMat);
+      postL.position.set(-2.9, 1.1, 0);
+      const postR = postL.clone();
+      postR.position.x = 2.9;
+      const barPivot = new THREE.Group();
+      barPivot.position.set(-2.9, 1.65, 0);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.24, 0.24), hazardMat);
+      bar.position.x = 2.9;
+      barPivot.add(bar);
+      warningMat = new THREE.MeshBasicMaterial({ color: '#ef4444' });
+      const light = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), warningMat);
+      light.position.set(-2.9, 2.3, 0);
+      movingPart = barPivot;
+      root.add(postL, postR, barPivot, light);
+      break;
+    }
+
+    case 'foam_blaster': {
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.85, 1.4, 14), mat('#f43f5e'));
+      tank.position.y = 0.7;
+      const spout = new THREE.Mesh(new THREE.ConeGeometry(0.55, 1.2, 12), mat('#ffffff'));
+      spout.position.y = 1.75;
+      const cloud = new THREE.Mesh(
+        new THREE.SphereGeometry(1.6, 14, 12),
+        new THREE.MeshBasicMaterial({ color: '#fff1f2', transparent: true, opacity: 0.75 })
+      );
+      cloud.position.y = 1.9;
+      movingPart = cloud;
+      root.add(tank, spout, cloud);
+      break;
+    }
+
+    case 'moving_drawbridge': {
+      const hinge = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.25, 0.6), baseMat);
+      hinge.position.set(0, 0.12, -2.8);
+      const leafPivot = new THREE.Group();
+      leafPivot.position.set(0, 0.2, -2.6);
+      const bridge = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.28, 5.4), mat('#b45309'));
+      bridge.position.z = 2.7;
+      bridge.receiveShadow = true;
+      leafPivot.add(bridge);
+      movingPart = leafPivot;
+      root.add(hinge, leafPivot);
+      break;
+    }
+
+    case 'bowling_alley': {
+      const rack = new THREE.Group();
+      const pinPositions = [
+        [0, -1.2],
+        [-0.75, 0],
+        [0.75, 0],
+        [-1.4, 1.2],
+        [0, 1.2],
+        [1.4, 1.2],
+      ];
+      for (const [px, pz] of pinPositions) {
+        const pin = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.36, 1.45, 10), mat('#f8fafc'));
+        pin.position.set(px, 0.72, pz);
+        pin.castShadow = true;
+        const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.26, 0.16, 10), mat('#ef4444'));
+        neck.position.set(px, 1.05, pz);
+        rack.add(pin, neck);
+      }
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.95, 14, 12), mat('#1e293b', 0.25, 0.4));
+      ball.position.set(0, 0.95, 0);
+      ball.visible = false;
+      projectileMesh = ball;
+      movingPart = rack;
+      root.add(rack, ball);
+      break;
+    }
   }
 
   // Danger zone indicator ring
@@ -433,6 +777,28 @@ export function setTrapGhostValidity(rig: TrapVisualRig, valid: boolean): void {
       const m = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
       if (m && 'color' in m) {
         m.color.lerp(tint, 0.65);
+      }
+    }
+  });
+}
+
+export function setEraserHighlight(root: THREE.Object3D, highlighted: boolean): void {
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = (obj as THREE.Mesh).material;
+      if (m && !Array.isArray(m) && 'emissive' in m) {
+        const std = m as THREE.MeshStandardMaterial;
+        if (highlighted) {
+          if (std.userData.__origEmissive === undefined) {
+            std.userData.__origEmissive = std.emissive.getHex();
+            std.userData.__origEmissiveIntensity = std.emissiveIntensity;
+          }
+          std.emissive.set('#c084fc');
+          std.emissiveIntensity = 0.85;
+        } else if (std.userData.__origEmissive !== undefined) {
+          std.emissive.setHex(std.userData.__origEmissive);
+          std.emissiveIntensity = std.userData.__origEmissiveIntensity ?? 0;
+        }
       }
     }
   });
@@ -544,6 +910,129 @@ export function updateTrapVisualAnimation(
       break;
     case 'teleport_portal':
       if (rig.movingPart) rig.movingPart.rotation.z = timeSec * 3.5;
+      break;
+    case 'pendulum_arm':
+      if (rig.movingPart) rig.movingPart.rotation.z = Math.sin(t * 2.1) * 0.95;
+      break;
+    case 'seesaw_road':
+      if (rig.movingPart) rig.movingPart.rotation.z = Math.sin(t * 1.45) * 0.24;
+      break;
+    case 'punching_floor':
+      if (rig.movingPart) {
+        rig.movingPart.position.y = dyn?.state === 'active' ? 1.5 : dyn?.state === 'warning' ? 0.35 + Math.sin(timeSec * 30) * 0.1 : 0.1;
+      }
+      break;
+    case 'giant_bubble':
+      if (rig.movingPart) {
+        const s = dyn?.state === 'cooldown' ? 0.2 : 1.0 + Math.sin(timeSec * 3.2) * 0.12;
+        rig.movingPart.scale.setScalar(s);
+        rig.movingPart.position.y = 1.9 + Math.sin(timeSec * 2.0) * 0.35;
+      }
+      break;
+    case 'sticky_slime':
+      if (rig.movingPart) rig.movingPart.rotation.y = timeSec * 0.8;
+      break;
+    case 'reverse_controls':
+      if (rig.movingPart) {
+        rig.movingPart.rotation.y = -timeSec * 2.6;
+        rig.movingPart.position.y = Math.sin(timeSec * 3) * 0.12;
+      }
+      break;
+    case 'thunder_cloud':
+      if (rig.movingPart) {
+        rig.movingPart.position.x = Math.sin(t * 1.5) * 1.2;
+      }
+      if (rig.secondaryPart) {
+        rig.secondaryPart.visible = dyn?.state === 'active' || dyn?.state === 'warning';
+      }
+      break;
+    case 'water_cannon':
+      if (rig.movingPart) {
+        rig.movingPart.visible = dyn?.state !== 'cooldown';
+        rig.movingPart.scale.setScalar(0.92 + Math.sin(timeSec * 14) * 0.1);
+      }
+      break;
+    case 'giant_vacuum':
+      if (rig.movingPart) {
+        const p = 1.0 - ((timeSec * 1.5) % 1) * 0.55;
+        rig.movingPart.scale.setScalar(p);
+      }
+      break;
+    case 'popup_pillars':
+      if (rig.movingPart) {
+        rig.movingPart.position.y = dyn?.state === 'active' ? 0 : dyn?.state === 'warning' ? -0.9 : -1.9;
+      }
+      break;
+    case 'disappearing_tiles':
+      if (rig.movingPart) {
+        rig.movingPart.visible = dyn?.state !== 'cooldown';
+        if (dyn?.state === 'warning') {
+          rig.movingPart.position.y = Math.sin(timeSec * 35) * 0.08;
+        } else {
+          rig.movingPart.position.y = 0;
+        }
+      }
+      break;
+    case 'domino_chain':
+      if (rig.movingPart) {
+        const tilt = dyn?.state === 'active' ? 0.85 : dyn?.state === 'warning' ? 0.15 : 0;
+        rig.movingPart.rotation.z = -tilt;
+      }
+      break;
+    case 'pinball_bumpers':
+      if (rig.movingPart) {
+        const pulse = dyn?.state === 'active' ? 1.25 : 1.0 + Math.sin(timeSec * 6) * 0.04;
+        rig.movingPart.scale.setScalar(pulse);
+      }
+      break;
+    case 'rotating_turntable':
+      if (rig.movingPart) rig.movingPart.rotation.y = timeSec * 2.1;
+      break;
+    case 'mini_tornado':
+      if (rig.movingPart) {
+        rig.movingPart.rotation.y = timeSec * 7.5;
+        rig.movingPart.position.x = Math.sin(t * 1.8) * 2.4;
+      }
+      break;
+    case 'bouncy_road_trap':
+      if (rig.movingPart) {
+        rig.movingPart.position.y = 0.36 + Math.abs(Math.sin(timeSec * 5)) * 0.25;
+      }
+      break;
+    case 'railroad_crossing':
+      if (rig.movingPart) {
+        rig.movingPart.rotation.z = dyn?.state === 'active' ? 0 : dyn?.state === 'warning' ? 0.35 : 1.2;
+      }
+      if (rig.warningMat) {
+        rig.warningMat.color.set(Math.sin(timeSec * 14) > 0 ? '#ef4444' : '#7f1d1d');
+      }
+      break;
+    case 'foam_blaster':
+      if (rig.movingPart) {
+        rig.movingPart.visible = dyn?.state === 'active' || dyn?.state === 'warning';
+        rig.movingPart.scale.setScalar(dyn?.state === 'active' ? 1.35 : 0.75);
+      }
+      break;
+    case 'moving_drawbridge':
+      if (rig.movingPart) {
+        rig.movingPart.rotation.x = dyn?.state === 'active' ? -0.95 : dyn?.state === 'warning' ? -0.2 : 0;
+      }
+      break;
+    case 'bowling_alley':
+      if (rig.projectileMesh) {
+        if (dyn?.projectileActive && dyn.projectilePos) {
+          rig.projectileMesh.visible = true;
+          const dx = dyn.projectilePos.x - worldPos.x;
+          const dy = dyn.projectilePos.y - worldPos.y;
+          const dz = dyn.projectilePos.z - worldPos.z;
+          const c = Math.cos(-worldRotY);
+          const s = Math.sin(-worldRotY);
+          rig.projectileMesh.position.set(dx * c + dz * s, dy, -dx * s + dz * c);
+          rig.projectileMesh.rotation.x += 0.16;
+        } else {
+          rig.projectileMesh.visible = false;
+        }
+      }
       break;
   }
 }

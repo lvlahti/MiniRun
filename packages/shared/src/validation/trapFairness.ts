@@ -1,13 +1,22 @@
+import { GADGET_REGISTRY } from '../data/gadgets.js';
 import { TRAP_REGISTRY } from '../data/traps.js';
 import { queryTrackSurface, segmentLengthXZ } from '../track/geometry.js';
 import { TrackDefinition, TrackSegment } from '../track/types.js';
-import { RoomSettings, TrapId, TrapInstance, Vec3 } from '../types/game.js';
+import {
+  GadgetId,
+  GadgetInstance,
+  RoomSettings,
+  TrapId,
+  TrapInstance,
+  Vec3,
+} from '../types/game.js';
 
 export interface FairnessValidationResult {
   valid: boolean;
   reason?: string;
   code?:
     | 'TRAP_DISABLED'
+    | 'GADGET_DISABLED'
     | 'OFF_TRACK'
     | 'PROTECTED_ZONE'
     | 'CHECKPOINT_PROTECTED'
@@ -22,17 +31,39 @@ export interface FairnessValidationResult {
   segment?: TrackSegment;
   trackProgress?: number;
   sectionIndex?: number;
+  resolvedY?: number;
 }
 
-const MAX_GLOBAL_TRAPS = 80;
-const VEHICLE_CLEARANCE_WIDTH = 3.4; // Matches 65% scaled vehicle width with margin
-
-function distXZ(a: Vec3, b: Vec3): number {
-  return Math.hypot(a.x - b.x, a.z - b.z);
-}
+const DEFAULT_MAX_GLOBAL_TRAPS = 80;
+const DEFAULT_MAX_GLOBAL_GADGETS = 60;
+const VEHICLE_CLEARANCE_WIDTH = 3.4;
 
 function dist3D(a: Vec3, b: Vec3): number {
   return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+/**
+ * Finds nearest segment to any point (useful for bridges/platforms/safety nets near gaps).
+ */
+function findNearestTrackAnchor(
+  track: TrackDefinition,
+  pos: Vec3
+): { segment: TrackSegment; dist: number; progress: number } | null {
+  let bestSeg: TrackSegment | null = null;
+  let bestDist = Infinity;
+  let bestProg = 0.5;
+  for (const s of track.segments) {
+    const mx = (s.start.x + s.end.x) * 0.5;
+    const my = (s.start.y + s.end.y) * 0.5;
+    const mz = (s.start.z + s.end.z) * 0.5;
+    const d = Math.hypot(pos.x - mx, pos.y - my, pos.z - mz);
+    if (d < bestDist) {
+      bestDist = d;
+      bestSeg = s;
+      bestProg = (s.progressStart + s.progressEnd) * 0.5;
+    }
+  }
+  return bestSeg ? { segment: bestSeg, dist: bestDist, progress: bestProg } : null;
 }
 
 /**
@@ -44,10 +75,12 @@ export function validateTrapPlacement(params: {
   rotationY: number;
   track: TrackDefinition;
   existingTraps: TrapInstance[];
+  existingGadgets?: GadgetInstance[];
   settings: RoomSettings;
   playerCredits: number;
+  skipCostCheck?: boolean;
 }): FairnessValidationResult {
-  const { trapId, position, track, existingTraps, settings, playerCredits } = params;
+  const { trapId, position, track, existingTraps, settings, playerCredits, skipCostCheck } = params;
   const def = TRAP_REGISTRY[trapId];
   if (!def) {
     return { valid: false, reason: 'Unknown trap type.', code: 'TRAP_DISABLED' };
@@ -61,7 +94,7 @@ export function validateTrapPlacement(params: {
     };
   }
 
-  if (!settings.unlimitedBudget && playerCredits < def.cost) {
+  if (!skipCostCheck && !settings.unlimitedBudget && playerCredits < def.cost) {
     return {
       valid: false,
       reason: `Need ${def.cost} credits (you have ${playerCredits}).`,
@@ -69,15 +102,15 @@ export function validateTrapPlacement(params: {
     };
   }
 
-  if (existingTraps.length >= MAX_GLOBAL_TRAPS) {
+  const maxGlobal = settings.maxGlobalTraps ?? DEFAULT_MAX_GLOBAL_TRAPS;
+  if (existingTraps.length >= maxGlobal) {
     return {
       valid: false,
-      reason: `Maximum ${MAX_GLOBAL_TRAPS} traps reached on this track.`,
+      reason: `Maximum ${maxGlobal} traps reached on this track.`,
       code: 'GLOBAL_CAP',
     };
   }
 
-  // 1. Must be on a valid buildable track surface
   const hit = queryTrackSurface(track, position.x, position.y + 1.0, position.z, 3.0, -0.4);
   if (!hit) {
     return {
@@ -88,8 +121,6 @@ export function validateTrapPlacement(params: {
   }
 
   const seg = hit.segment;
-
-  // Must fit comfortably inside segment width
   const marginNeeded = Math.min(def.footprintRadius * 0.65, 1.4);
   if (hit.edgeMargin < marginNeeded) {
     return {
@@ -99,7 +130,6 @@ export function validateTrapPlacement(params: {
     };
   }
 
-  // 2. Protect Start, Finish, Platforms, and Ramps
   if (seg.kind === 'start' || seg.kind === 'finish' || seg.isProtected) {
     return {
       valid: false,
@@ -111,7 +141,6 @@ export function validateTrapPlacement(params: {
     };
   }
 
-  // Also check proximity to start/finish/ramp endpoints
   for (const s of track.segments) {
     if (s.kind === 'start' || s.kind === 'finish') {
       const mid = {
@@ -138,7 +167,6 @@ export function validateTrapPlacement(params: {
     }
   }
 
-  // 3. Protect Checkpoints & Respawn points (14m radius)
   for (const cp of track.checkpoints) {
     if (dist3D(position, cp.position) < 14) {
       return {
@@ -149,7 +177,6 @@ export function validateTrapPlacement(params: {
     }
   }
 
-  // 4. Section density cap
   const sectionCount = existingTraps.filter((t) => t.sectionIndex === seg.sectionIndex).length;
   if (sectionCount >= settings.maxTrapsPerSection) {
     return {
@@ -159,7 +186,6 @@ export function validateTrapPlacement(params: {
     };
   }
 
-  // 5. Overlap & Powerful/Extreme/Portal spacing checks
   for (const other of existingTraps) {
     const otherDef = TRAP_REGISTRY[other.trapId];
     if (!otherDef) continue;
@@ -181,7 +207,6 @@ export function validateTrapPlacement(params: {
       };
     }
 
-    // Prevent placing another hard knock trap right at a portal's warp landing
     if (trapId === 'teleport_portal' && d < 10) {
       return {
         valid: false,
@@ -205,8 +230,20 @@ export function validateTrapPlacement(params: {
     }
   }
 
-  // 6. Vehicle-aware corridor reachability check on the target segment/ribbon neighborhood:
-  // Check traps within 7m along the road so compiled spline micro-segments still prevent lane blocking.
+  if (params.existingGadgets) {
+    for (const g of params.existingGadgets) {
+      const gDef = GADGET_REGISTRY[g.gadgetId];
+      if (!gDef) continue;
+      if (dist3D(position, g.position) < (def.footprintRadius + gDef.footprintRadius) * 0.7) {
+        return {
+          valid: false,
+          reason: `Too close to ${gDef.name}.`,
+          code: 'OVERLAP',
+        };
+      }
+    }
+  }
+
   const candidate: TrapInstance = {
     id: '__candidate__',
     trapId,
@@ -239,11 +276,206 @@ export function validateTrapPlacement(params: {
     segment: seg,
     trackProgress: hit.progress,
     sectionIndex: seg.sectionIndex,
+    resolvedY: hit.surfaceY,
   };
 }
 
 /**
- * Checks longitudinal stations along a segment to verify a 4.6m-wide vehicle
+ * Validates a candidate helpful gadget placement (including approved off-track bridge/platform zones).
+ */
+export function validateGadgetPlacement(params: {
+  gadgetId: GadgetId;
+  position: Vec3;
+  rotationY: number;
+  track: TrackDefinition;
+  existingTraps: TrapInstance[];
+  existingGadgets: GadgetInstance[];
+  settings: RoomSettings;
+  playerCredits: number;
+  skipCostCheck?: boolean;
+}): FairnessValidationResult {
+  const {
+    gadgetId,
+    position,
+    track,
+    existingTraps,
+    existingGadgets,
+    settings,
+    playerCredits,
+    skipCostCheck,
+  } = params;
+  const def = GADGET_REGISTRY[gadgetId];
+  if (!def) {
+    return { valid: false, reason: 'Unknown gadget type.', code: 'GADGET_DISABLED' };
+  }
+
+  if (settings.enabledGadgets && !settings.enabledGadgets.includes(gadgetId)) {
+    return {
+      valid: false,
+      reason: `${def.name} is disabled in room settings.`,
+      code: 'GADGET_DISABLED',
+    };
+  }
+
+  if (!skipCostCheck && !settings.unlimitedBudget && playerCredits < def.cost) {
+    return {
+      valid: false,
+      reason: `Need ${def.cost} credits (you have ${playerCredits}).`,
+      code: 'NO_CREDITS',
+    };
+  }
+
+  const maxGlobal = settings.maxGlobalGadgets ?? DEFAULT_MAX_GLOBAL_GADGETS;
+  if (existingGadgets.length >= maxGlobal) {
+    return {
+      valid: false,
+      reason: `Maximum ${maxGlobal} gadgets reached on this track.`,
+      code: 'GLOBAL_CAP',
+    };
+  }
+
+  const hit = queryTrackSurface(track, position.x, position.y + 1.5, position.z, 3.5, 0.25);
+  let anchorSeg: TrackSegment | undefined = hit?.segment;
+  let trackProgress = hit?.progress ?? 0.5;
+  let resolvedY = hit?.surfaceY ?? position.y;
+
+  if (!hit) {
+    if (!def.allowOffTrackGap) {
+      return {
+        valid: false,
+        reason: `${def.name} must be placed on a road surface.`,
+        code: 'OFF_TRACK',
+      };
+    }
+    const anchor = findNearestTrackAnchor(track, position);
+    if (!anchor || anchor.dist > 18) {
+      return {
+        valid: false,
+        reason: 'Must attach within 18m of an approved road edge or gap.',
+        code: 'OFF_TRACK',
+      };
+    }
+    anchorSeg = anchor.segment;
+    trackProgress = anchor.progress;
+    resolvedY = (anchorSeg.start.y + anchorSeg.end.y) * 0.5;
+  }
+
+  if (!anchorSeg) {
+    return { valid: false, reason: 'Invalid placement location.', code: 'OFF_TRACK' };
+  }
+
+  // Protect start/finish grid & immediate checkpoint trigger pads
+  if (anchorSeg.kind === 'start' || anchorSeg.kind === 'finish') {
+    return {
+      valid: false,
+      reason: 'Start and Finish lines cannot be built over.',
+      code: 'PROTECTED_ZONE',
+    };
+  }
+  for (const cp of track.checkpoints) {
+    if (dist3D(position, cp.position) < 9.5) {
+      return {
+        valid: false,
+        reason: `Keep at least 9.5m clear of Checkpoint ${cp.index}.`,
+        code: 'CHECKPOINT_PROTECTED',
+      };
+    }
+  }
+
+  // Shortcut Portal anti-skip rule: must leave enough room before finish / unvisited checkpoints
+  if (gadgetId === 'shortcut_portal' && trackProgress > 0.85) {
+    return {
+      valid: false,
+      reason: 'Shortcut Portals cannot be placed directly before the Finish Line.',
+      code: 'PROTECTED_ZONE',
+    };
+  }
+
+  const maxPerSec = settings.maxGadgetsPerSection ?? 6;
+  const secCount = existingGadgets.filter((g) => g.sectionIndex === anchorSeg!.sectionIndex).length;
+  if (secCount >= maxPerSec) {
+    return {
+      valid: false,
+      reason: `Section ${anchorSeg.sectionIndex + 1} reached max ${maxPerSec} gadgets.`,
+      code: 'SECTION_CAP',
+    };
+  }
+
+  for (const other of existingGadgets) {
+    const oDef = GADGET_REGISTRY[other.gadgetId];
+    if (!oDef) continue;
+    if (dist3D(position, other.position) < (def.footprintRadius + oDef.footprintRadius) * 0.8) {
+      return {
+        valid: false,
+        reason: `Overlaps with ${oDef.name}.`,
+        code: 'OVERLAP',
+      };
+    }
+  }
+
+  for (const tr of existingTraps) {
+    const tDef = TRAP_REGISTRY[tr.trapId];
+    if (!tDef) continue;
+    if (
+      gadgetId !== 'trap_jammer_zone' &&
+      gadgetId !== 'anti_slip_mat' &&
+      gadgetId !== 'traction_bridge' &&
+      dist3D(position, tr.position) < (def.footprintRadius + tDef.footprintRadius) * 0.7
+    ) {
+      return {
+        valid: false,
+        reason: `Overlaps with ${tDef.name}.`,
+        code: 'OVERLAP',
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    segment: anchorSeg,
+    trackProgress,
+    sectionIndex: anchorSeg.sectionIndex,
+    resolvedY,
+  };
+}
+
+/**
+ * Validates whether the universal Eraser item can remove a target trap or gadget.
+ * Rejects protected structures or removals that would strand/break required paths.
+ */
+export function validateEraserTarget(params: {
+  targetKind: 'trap' | 'gadget';
+  targetId: string;
+  traps: TrapInstance[];
+  gadgets: GadgetInstance[];
+}): { valid: boolean; reason?: string; targetName?: string; ownerName?: string } {
+  if (params.targetKind === 'trap') {
+    const trap = params.traps.find((t) => t.id === params.targetId);
+    if (!trap) {
+      return { valid: false, reason: 'Trap no longer exists or was already removed.' };
+    }
+    const def = TRAP_REGISTRY[trap.trapId];
+    return {
+      valid: true,
+      targetName: def?.name ?? trap.trapId,
+      ownerName: trap.ownerName,
+    };
+  }
+
+  const gadget = params.gadgets.find((g) => g.id === params.targetId);
+  if (!gadget) {
+    return { valid: false, reason: 'Gadget no longer exists or was already removed.' };
+  }
+  const def = GADGET_REGISTRY[gadget.gadgetId];
+  return {
+    valid: true,
+    targetName: def?.name ?? gadget.gadgetId,
+    ownerName: gadget.ownerName,
+  };
+}
+
+/**
+ * Checks longitudinal stations along a segment to verify a vehicle
  * can always navigate past static barriers or wait for timed moving traps.
  */
 export function verifySegmentCorridor(
@@ -265,12 +497,31 @@ export function verifySegmentCorridor(
   const halfW = seg.width * 0.5;
   const carHalfW = VEHICLE_CLEARANCE_WIDTH * 0.5;
 
+  const hardBlockers = new Set<TrapId>([
+    'moving_wall',
+    'hydraulic_crusher',
+    'wrecking_ball',
+    'pendulum_arm',
+    'spinning_blade',
+    'rotating_hammer',
+    'collapsing_platform',
+    'disappearing_tiles',
+    'rolling_boulder',
+    'teleport_portal',
+    'explosive_mine',
+    'punching_floor',
+    'popup_pillars',
+    'domino_chain',
+    'railroad_crossing',
+    'moving_drawbridge',
+    'bowling_alley',
+  ]);
+
   for (let i = 0; i <= steps; i++) {
     const along = (i / steps) * len;
     const cx = seg.start.x + fx * along;
     const cz = seg.start.z + fz * along;
 
-    // Test candidate lateral lane positions across the road
     let hasClearLane = false;
     for (let lat = -halfW + carHalfW * 0.75; lat <= halfW - carHalfW * 0.75; lat += laneStep) {
       const px = cx + rx * lat;
@@ -280,21 +531,7 @@ export function verifySegmentCorridor(
 
       for (const trap of trapsOnSegment) {
         const def = TRAP_REGISTRY[trap.trapId];
-        if (!def) continue;
-        // Soft surface modifiers (oil/ice/wind/conveyor/antigrav/spring) slow or push
-        // but never make a corridor impassable.
-        const isHardBlocker =
-          def.id === 'moving_wall' ||
-          def.id === 'hydraulic_crusher' ||
-          def.id === 'wrecking_ball' ||
-          def.id === 'spinning_blade' ||
-          def.id === 'rotating_hammer' ||
-          def.id === 'collapsing_platform' ||
-          def.id === 'rolling_boulder' ||
-          def.id === 'teleport_portal' ||
-          def.id === 'explosive_mine';
-
-        if (!isHardBlocker) continue;
+        if (!def || !hardBlockers.has(def.id)) continue;
 
         const d = Math.hypot(px - trap.position.x, pz - trap.position.z);
         const blockRadius = def.isMovingObstacle
@@ -324,10 +561,6 @@ export function verifySegmentCorridor(
   return true;
 }
 
-/**
- * If nobody finishes a round, automatically selects up to 2 highest-impact traps
- * near crash hotspots or narrow segments to remove before the next round.
- */
 export function selectAdaptiveRemovals(
   traps: TrapInstance[],
   hitCountsByTrapId: Record<string, number>

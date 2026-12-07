@@ -1,4 +1,5 @@
 import {
+  DeathEventNotification,
   POWERUP_REGISTRY,
   PlayerInfo,
   TRAP_REGISTRY,
@@ -6,13 +7,17 @@ import {
   TrapInstance,
   VehicleNetState,
 } from '@rouzrun/shared';
+import { SpectatorMode } from '../graphics/CameraController.js';
 import { InputManager } from '../input/InputManager.js';
 
 export class HudUIController {
   private root: HTMLElement;
   private minimapCanvas: HTMLCanvasElement | null = null;
+  private minimapBgCanvas: HTMLCanvasElement | null = null;
+  private minimapBgTrackId = '';
+  private minimapBounds = { cx: 0, cz: 0, span: 100 };
   private feedItems: string[] = [];
-  private scoreboardVisible = false;
+  private deathItems: string[] = [];
   private pauseVisible = false;
   private countdownText = '';
 
@@ -24,7 +29,14 @@ export class HudUIController {
       onOpenSettings: () => void;
       onTriggerTrap: (trapInstanceId: string) => void;
       onSwitchCamera: () => void;
+      onSkipFall?: () => void;
+      onSpectatorMode?: (mode: SpectatorMode) => void;
+      onSpectatorTargetDelta?: (dir: number) => void;
       onBuildPractice?: () => void;
+      onPracticeResetCar?: () => void;
+      onPracticeChangeMap?: () => void;
+      onPracticeMaxSpeed?: (kmh: number) => void;
+      onPracticeClearAll?: () => void;
     }
   ) {
     this.root = container;
@@ -36,34 +48,50 @@ export class HudUIController {
     totalCheckpoints: number;
     isPractice: boolean;
     isSpectator: boolean;
+    maxSpeedKmh: number;
     ownedTriggerTraps: TrapInstance[];
   }): void {
     this.root.innerHTML = `
       <div class="hud-layer">
+        <div class="speed-lines" id="hud-speed-lines"></div>
+        <div class="foam-overlay" id="hud-foam-overlay" style="display:none;"></div>
+
         <div class="hud-top-left">
           <div class="pos-badge" id="hud-pos">1st</div>
           <div class="hud-pill" id="hud-cp">CP 0/${params.totalCheckpoints}</div>
+          <div class="hud-pill" id="hud-respawns" style="border-color:var(--accent-pink);">❤️ 3/3</div>
+          <div class="hud-pill final-attempt-pill" id="hud-final-attempt" style="display:none;">⚠ FINAL ATTEMPT!</div>
           <div class="hud-pill" id="hud-score">0 pts</div>
         </div>
 
         <div class="hud-top-center">
           <div class="hud-pill">ROUND ${params.round}/${params.totalRounds}</div>
           <div class="hud-pill" id="hud-timer" style="border-color:var(--accent-yellow);">⏱ 0s</div>
+          <div class="hud-pill" id="hud-maxspd" style="border-color:var(--accent-cyan);">⚡ MAX ${params.maxSpeedKmh} KM/H</div>
           <div class="trap-warning-pill" id="hud-warn" style="display:none;">⚠ TRAP AHEAD</div>
         </div>
 
         <div class="hud-top-right">
-          <canvas id="hud-minimap" width="160" height="160" style="background:rgba(15,23,42,0.85);border:3px solid #38bdf8;border-radius:16px;"></canvas>
-          <div style="display:flex;gap:6px;" class="interactive">
+          <canvas id="hud-minimap" width="152" height="152" style="background:rgba(15,23,42,0.85);border:3px solid #38bdf8;border-radius:16px;"></canvas>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;" class="interactive">
             <button class="btn btn-dark btn-sm" id="hud-cam">📷 Cam (C)</button>
-            ${
-              params.isPractice
-                ? `<button class="btn btn-cyan btn-sm" id="hud-prac-bld">🛠 Place Traps</button>`
-                : ''
-            }
             <button class="btn btn-dark btn-sm" id="hud-pause">⏸ Esc</button>
           </div>
+          ${
+            params.isPractice
+              ? `<div class="cartoon-panel builder-sandbox-bar interactive" style="padding:6px 8px;gap:5px;">
+                  <button class="btn btn-cyan btn-xs" id="hud-prac-bld">🛠 Edit Course</button>
+                  <button class="btn btn-dark btn-xs" id="hud-prac-rst">🔄 Reset Car</button>
+                  <button class="btn btn-dark btn-xs" id="hud-prac-map">🗺 Map</button>
+                  <select class="field-select" id="hud-prac-spd" style="padding:2px 6px;width:auto;font-size:11px;">
+                    ${[50, 80, 120, 160].map((v) => `<option value="${v}" ${params.maxSpeedKmh === v ? 'selected' : ''}>${v}km/h</option>`).join('')}
+                  </select>
+                  <button class="btn btn-red btn-xs" id="hud-prac-clr">🧹 Clear</button>
+                </div>`
+              : ''
+          }
           <div id="hud-feed" style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;font-size:12px;"></div>
+          <div id="hud-death-feed" style="display:flex;flex-direction:column;gap:4px;align-items:flex-end;font-size:11.5px;"></div>
         </div>
 
         ${
@@ -79,27 +107,41 @@ export class HudUIController {
             : ''
         }
 
+        <div id="hud-effects-bar" style="position:absolute;left:18px;bottom:92px;display:flex;gap:6px;flex-wrap:wrap;"></div>
         <div class="hud-powerup-slot" id="hud-pu" style="display:none;"></div>
 
         <div class="hud-bottom-right">
-          <div style="display:flex;justify-content:space-between;align-items:baseline;">
-            <span style="font-family:var(--font-display);font-size:34px;color:var(--accent-yellow);" id="hud-speed">0</span>
-            <span style="font-weight:800;color:var(--text-muted);">KM/H</span>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;">
+            <span style="display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:28px;border-radius:8px;background:#38bdf8;color:#0f172a;font-family:var(--font-display);font-size:18px;font-weight:800;" id="hud-gear">1</span>
+            <span style="font-family:var(--font-display);font-size:32px;color:var(--accent-yellow);line-height:1;" id="hud-speed">0</span>
+            <span style="font-weight:800;color:var(--text-muted);font-size:12px;">KM/H</span>
+          </div>
+          <div style="height:5px;background:rgba(15,23,42,0.8);border-radius:999px;overflow:hidden;margin:4px 0;">
+            <div id="hud-rpm" style="height:100%;width:12%;background:linear-gradient(90deg,#22c55e,#facc15,#ef4444);transition:width 0.05s linear;"></div>
           </div>
           <div class="nitro-track"><div class="nitro-fill" id="hud-nitro" style="width:75%;"></div></div>
-          <div style="font-size:11px;color:var(--text-muted);margin-top:4px;display:flex;justify-content:space-between;">
-            <span>Space: Jump • Ctrl: Drift • Shift: Nitro</span>
-            <span>R: Reset</span>
+          <div style="font-size:10.5px;color:var(--text-muted);margin-top:4px;display:flex;justify-content:space-between;">
+            <span>Space:Jump • Ctrl:Drift • Shift:Nitro • Wheel:Zoom</span>
+            <span>R:Reset</span>
           </div>
         </div>
 
         <div class="countdown-banner" id="hud-cd" style="display:none;"></div>
 
-        ${
-          params.isSpectator
-            ? `<div class="hud-pill" style="position:absolute;bottom:24px;left:50%;transform:translateX(-50%);border-color:var(--accent-pink);">👁️ SPECTATOR MODE — Right-Drag to Orbit, WASD to Move</div>`
-            : ''
-        }
+        <div class="cinematic-skip-pill interactive" id="hud-fall-skip" style="display:none;">
+          💫 WIPED OUT! <button class="btn btn-dark btn-xs" id="hud-fall-skip-btn" style="margin-left:8px;">Skip [Space]</button>
+        </div>
+
+        <div class="cartoon-panel spectator-bar interactive" id="hud-spec-bar" style="display:${params.isSpectator ? 'flex' : 'none'};">
+          <span class="badge-chip" id="hud-spec-badge" style="background:#db2777;color:#fff;">👁 SPECTATING</span>
+          <button class="btn btn-dark btn-xs spec-mode-btn" data-smode="spec_follow">Follow</button>
+          <button class="btn btn-dark btn-xs spec-mode-btn" data-smode="spec_free">Free Cam</button>
+          <button class="btn btn-dark btn-xs spec-mode-btn" data-smode="spec_cinematic">Cinematic</button>
+          <button class="btn btn-dark btn-xs spec-mode-btn" data-smode="spec_overhead">Overhead</button>
+          <button class="btn btn-cyan btn-xs" id="spec-prev">◀</button>
+          <b id="hud-spec-target" style="min-width:95px;text-align:center;font-size:12px;">Auto Target</b>
+          <button class="btn btn-cyan btn-xs" id="spec-next">▶</button>
+        </div>
 
         <div class="touch-controls">
           <div class="touch-pad">
@@ -125,6 +167,24 @@ export class HudUIController {
     this.root.querySelector('#hud-cam')?.addEventListener('click', () => this.callbacks.onSwitchCamera());
     this.root.querySelector('#hud-pause')?.addEventListener('click', () => this.togglePause());
     this.root.querySelector('#hud-prac-bld')?.addEventListener('click', () => this.callbacks.onBuildPractice?.());
+    this.root.querySelector('#hud-prac-rst')?.addEventListener('click', () => this.callbacks.onPracticeResetCar?.());
+    this.root.querySelector('#hud-prac-map')?.addEventListener('click', () => this.callbacks.onPracticeChangeMap?.());
+    this.root.querySelector('#hud-prac-spd')?.addEventListener('change', (e) => {
+      this.callbacks.onPracticeMaxSpeed?.(Number((e.target as HTMLSelectElement).value));
+    });
+    this.root.querySelector('#hud-prac-clr')?.addEventListener('click', () => this.callbacks.onPracticeClearAll?.());
+
+    this.root.querySelector('#hud-fall-skip-btn')?.addEventListener('click', () => {
+      this.callbacks.onSkipFall?.();
+    });
+
+    this.root.querySelectorAll('.spec-mode-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.callbacks.onSpectatorMode?.((btn as HTMLElement).dataset.smode as SpectatorMode);
+      });
+    });
+    this.root.querySelector('#spec-prev')?.addEventListener('click', () => this.callbacks.onSpectatorTargetDelta?.(-1));
+    this.root.querySelector('#spec-next')?.addEventListener('click', () => this.callbacks.onSpectatorTargetDelta?.(1));
 
     this.root.querySelectorAll('.hud-trig').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -181,7 +241,22 @@ export class HudUIController {
     const feed = this.root.querySelector('#hud-feed');
     if (feed) {
       feed.innerHTML = this.feedItems
-        .map((f) => `<div class="hud-pill" style="padding:4px 10px;font-size:12px;">${f}</div>`)
+        .map((f) => `<div class="hud-pill" style="padding:4px 10px;font-size:11.5px;">${f}</div>`)
+        .join('');
+    }
+  }
+
+  pushDeathEvent(ev: DeathEventNotification): void {
+    const icon = ev.eliminated ? '💀' : ev.cause === 'trap' ? '💥' : ev.cause === 'vehicle' ? '💢' : '🪂';
+    this.deathItems.unshift(`${icon} ${ev.message}`);
+    if (this.deathItems.length > 4) this.deathItems.pop();
+    const el = this.root.querySelector('#hud-death-feed');
+    if (el) {
+      el.innerHTML = this.deathItems
+        .map(
+          (line) =>
+            `<div class="hud-pill" style="padding:4px 10px;font-size:11.5px;border-color:#fb7185;background:rgba(127,29,29,0.78);">${line}</div>`
+        )
         .join('');
     }
   }
@@ -212,7 +287,6 @@ export class HudUIController {
   }
 
   setScoreboardVisible(show: boolean, players: PlayerInfo[]): void {
-    this.scoreboardVisible = show;
     const el = this.root.querySelector('#hud-scoreboard') as HTMLElement | null;
     if (!el) return;
     if (!show) {
@@ -225,16 +299,17 @@ export class HudUIController {
       <div class="cartoon-panel" style="width:min(540px,92vw);">
         <h3 style="margin:0 0 10px;font-family:var(--font-display);color:var(--accent-yellow);">Match Scoreboard</h3>
         <table class="results-table">
-          <thead><tr><th>#</th><th>Player</th><th>Score</th><th>Finishes</th><th>Ping</th></tr></thead>
+          <thead><tr><th>#</th><th>Player</th><th>Score</th><th>Finishes</th><th>Respawns</th><th>Ping</th></tr></thead>
           <tbody>
             ${sorted
               .map(
                 (p, i) => `
               <tr>
                 <td>${i + 1}</td>
-                <td><b style="color:${p.avatarColor};">${p.name}</b></td>
+                <td><b style="color:${p.avatarColor};">${p.name}</b> ${p.eliminated ? '💀' : ''}</td>
                 <td>${p.totalScore}</td>
                 <td>${p.finishesCount}</td>
+                <td>${p.remainingRespawns ?? '-'}</td>
                 <td>${p.pingMs}ms</td>
               </tr>
             `
@@ -256,8 +331,16 @@ export class HudUIController {
     track: TrackDefinition;
     localScore: number;
     isPractice: boolean;
+    isSpectating: boolean;
+    spectatorMode: SpectatorMode;
+    spectatingTargetName: string | null;
+    fallCinematicActive: boolean;
+    maxSpeedKmh: number;
   }): void {
     const v = params.localVehicle;
+    const maxSpdEl = this.root.querySelector('#hud-maxspd');
+    if (maxSpdEl) maxSpdEl.textContent = `⚡ MAX ${params.maxSpeedKmh} KM/H`;
+
     if (v) {
       const posEl = this.root.querySelector('#hud-pos');
       if (posEl) {
@@ -269,16 +352,71 @@ export class HudUIController {
             : v.racePosition === 3
             ? '3rd'
             : `${v.racePosition}th`;
-        posEl.textContent = v.finished ? '🏁 FINISHED' : `${ord} / ${params.totalPlayers}`;
+        posEl.textContent = v.eliminated
+          ? '💀 OUT'
+          : v.finished
+          ? '🏁 FINISHED'
+          : `${ord} / ${params.totalPlayers}`;
       }
       const cpEl = this.root.querySelector('#hud-cp');
       if (cpEl) cpEl.textContent = `CP ${v.checkpointIndex}/${params.track.checkpoints.length}`;
 
+      const respEl = this.root.querySelector('#hud-respawns') as HTMLElement | null;
+      const finalEl = this.root.querySelector('#hud-final-attempt') as HTMLElement | null;
+      if (respEl) {
+        if (params.isPractice) {
+          respEl.textContent = '❤️ ∞ Sandbox';
+        } else {
+          respEl.textContent = `❤️ ${v.remainingRespawns}/${v.maxRespawns}`;
+        }
+      }
+      if (finalEl) {
+        finalEl.style.display =
+          !params.isPractice && v.remainingRespawns === 0 && !v.eliminated && !v.finished
+            ? 'block'
+            : 'none';
+      }
+
       const spdEl = this.root.querySelector('#hud-speed');
       if (spdEl) spdEl.textContent = String(Math.round(v.speed * 3.4));
 
+      const gearEl = this.root.querySelector('#hud-gear');
+      if (gearEl) gearEl.textContent = v.gear === -1 ? 'R' : v.gear === 0 ? 'N' : String(v.gear ?? 1);
+
+      const rpmEl = this.root.querySelector('#hud-rpm') as HTMLElement | null;
+      if (rpmEl) {
+        const rpmPct = Math.max(8, Math.min(100, (((v.rpm ?? 900) - 900) / (7800 - 900)) * 100));
+        rpmEl.style.width = `${Math.round(rpmPct)}%`;
+      }
+
       const nitEl = this.root.querySelector('#hud-nitro') as HTMLElement | null;
-      if (nitEl) nitEl.style.width = `${Math.round(v.nitro)}%`;
+      if (nitEl) {
+        nitEl.style.width = `${Math.round(v.nitro)}%`;
+        nitEl.classList.toggle('boosting', v.isBoosting);
+      }
+
+      const speedLines = this.root.querySelector('#hud-speed-lines') as HTMLElement | null;
+      if (speedLines) {
+        const boostGlow = v.isBoosting ? 0.55 : v.speed > 30 ? (v.speed - 30) / 24 : 0;
+        speedLines.style.opacity = String(Math.max(0, Math.min(0.6, boostGlow)));
+      }
+
+      const foamEl = this.root.querySelector('#hud-foam-overlay') as HTMLElement | null;
+      if (foamEl) {
+        foamEl.style.display = v.foamTimer > 0 ? 'block' : 'none';
+      }
+
+      const effectsEl = this.root.querySelector('#hud-effects-bar');
+      if (effectsEl) {
+        const badges: string[] = [];
+        if (v.spawnProtectionTimer > 0) badges.push(`🛡 Spawn ${v.spawnProtectionTimer.toFixed(1)}s`);
+        if (v.gliderTimer > 0) badges.push(`🪂 Glider ${v.gliderTimer.toFixed(1)}s`);
+        if (v.ghostTimer > 0) badges.push(`👻 Ghost ${v.ghostTimer.toFixed(1)}s`);
+        if (v.lowGravTimer > 0) badges.push(`🌙 Low-G ${v.lowGravTimer.toFixed(1)}s`);
+        if (v.reverseControlTimer > 0) badges.push(`🌀 Reversed ${v.reverseControlTimer.toFixed(1)}s`);
+        if (v.bubbleTimer > 0) badges.push(`🫧 Bubbled ${v.bubbleTimer.toFixed(1)}s`);
+        effectsEl.innerHTML = badges.map((b) => `<div class="hud-pill" style="padding:3px 9px;font-size:11.5px;">${b}</div>`).join('');
+      }
 
       const puEl = this.root.querySelector('#hud-pu') as HTMLElement | null;
       if (puEl) {
@@ -296,6 +434,30 @@ export class HudUIController {
       }
     }
 
+    const skipEl = this.root.querySelector('#hud-fall-skip') as HTMLElement | null;
+    if (skipEl) {
+      skipEl.style.display = params.fallCinematicActive ? 'flex' : 'none';
+    }
+
+    const specBar = this.root.querySelector('#hud-spec-bar') as HTMLElement | null;
+    if (specBar) {
+      specBar.style.display = params.isSpectating ? 'flex' : 'none';
+      const tgt = this.root.querySelector('#hud-spec-target');
+      if (tgt) {
+        tgt.textContent =
+          params.spectatorMode === 'spec_free'
+            ? 'Free Flight (WASD)'
+            : params.spectatorMode === 'spec_overhead'
+            ? 'Overhead Tactical'
+            : params.spectatingTargetName ?? 'Arena View';
+      }
+      specBar.querySelectorAll('.spec-mode-btn').forEach((btn) => {
+        const active = (btn as HTMLElement).dataset.smode === params.spectatorMode;
+        btn.classList.toggle('btn-primary', active);
+        btn.classList.toggle('btn-dark', !active);
+      });
+    }
+
     const scoreEl = this.root.querySelector('#hud-score');
     if (scoreEl) scoreEl.textContent = `${params.localScore} pts`;
 
@@ -303,8 +465,6 @@ export class HudUIController {
     if (timerEl) {
       timerEl.textContent = params.postFinishActive
         ? `🏁 Finish in ${params.postFinishSec}s!`
-        : params.isPractice
-        ? `⏱ ${params.timeLeftSec}s`
         : `⏱ ${params.timeLeftSec}s`;
     }
 
@@ -327,38 +487,52 @@ export class HudUIController {
     const ctx = c.getContext('2d');
     if (!ctx) return;
 
-    ctx.clearRect(0, 0, c.width, c.height);
+    if (!this.minimapBgCanvas || this.minimapBgTrackId !== track.id) {
+      const bg = document.createElement('canvas');
+      bg.width = c.width;
+      bg.height = c.height;
+      const bctx = bg.getContext('2d');
+      if (bctx) {
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (const seg of track.segments) {
+          minX = Math.min(minX, seg.start.x, seg.end.x);
+          maxX = Math.max(maxX, seg.start.x, seg.end.x);
+          minZ = Math.min(minZ, seg.start.z, seg.end.z);
+          maxZ = Math.max(maxZ, seg.start.z, seg.end.z);
+        }
+        const span = Math.max(20, maxX - minX, maxZ - minZ) + 24;
+        const cx = (minX + maxX) * 0.5;
+        const cz = (minZ + maxZ) * 0.5;
+        this.minimapBounds = { cx, cz, span };
 
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (const seg of track.segments) {
-      minX = Math.min(minX, seg.start.x, seg.end.x);
-      maxX = Math.max(maxX, seg.start.x, seg.end.x);
-      minZ = Math.min(minZ, seg.start.z, seg.end.z);
-      maxZ = Math.max(maxZ, seg.start.z, seg.end.z);
+        bctx.strokeStyle = '#64748b';
+        bctx.lineWidth = 6;
+        bctx.lineCap = 'round';
+        bctx.beginPath();
+        for (const seg of track.segments) {
+          const x1 = ((seg.start.x - cx) / span + 0.5) * 132 + 10;
+          const y1 = ((seg.start.z - cz) / span + 0.5) * 132 + 10;
+          const x2 = ((seg.end.x - cx) / span + 0.5) * 132 + 10;
+          const y2 = ((seg.end.z - cz) / span + 0.5) * 132 + 10;
+          bctx.moveTo(x1, y1);
+          bctx.lineTo(x2, y2);
+        }
+        bctx.stroke();
+      }
+      this.minimapBgCanvas = bg;
+      this.minimapBgTrackId = track.id;
     }
-    const span = Math.max(20, maxX - minX, maxZ - minZ) + 24;
-    const cx = (minX + maxX) * 0.5;
-    const cz = (minZ + maxZ) * 0.5;
-    const mapPt = (x: number, z: number): [number, number] => [
-      ((x - cx) / span + 0.5) * 140 + 10,
-      ((z - cz) / span + 0.5) * 140 + 10,
-    ];
 
-    ctx.strokeStyle = '#64748b';
-    ctx.lineWidth = 6;
-    ctx.lineCap = 'round';
-    for (const seg of track.segments) {
-      const [x1, y1] = mapPt(seg.start.x, seg.start.z);
-      const [x2, y2] = mapPt(seg.end.x, seg.end.z);
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
-      ctx.stroke();
+    ctx.clearRect(0, 0, c.width, c.height);
+    if (this.minimapBgCanvas) {
+      ctx.drawImage(this.minimapBgCanvas, 0, 0);
     }
 
     if (v) {
-      const [vx, vy] = mapPt(v.position.x, v.position.z);
-      ctx.fillStyle = '#facc15';
+      const { cx, cz, span } = this.minimapBounds;
+      const vx = ((v.position.x - cx) / span + 0.5) * 132 + 10;
+      const vy = ((v.position.z - cz) / span + 0.5) * 132 + 10;
+      ctx.fillStyle = v.eliminated ? '#ef4444' : '#facc15';
       ctx.beginPath();
       ctx.arc(vx, vy, 5, 0, Math.PI * 2);
       ctx.fill();

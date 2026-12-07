@@ -7,7 +7,7 @@ import {
   segmentLength3D,
   segmentYaw,
 } from '@rouzrun/shared';
-import { getCheckerTexture, getHazardStripeTexture, getRoadTexture } from './Textures.js';
+import { getCheckerTexture, getChevronTexture, getCurbTexture, getRoadTexture } from './Textures.js';
 
 export interface AnimatedTrackProp {
   mesh: THREE.Object3D;
@@ -19,55 +19,37 @@ export interface AnimatedTrackProp {
 export class TrackRenderer {
   readonly group = new THREE.Group();
   private animatedProps: AnimatedTrackProp[] = [];
+  private animatedMovingPlatforms: Array<{
+    mesh: THREE.Object3D;
+    base: { x: number; y: number; z: number };
+    axis: 'x' | 'y' | 'z';
+    amplitude: number;
+    speed: number;
+    phaseOffset: number;
+  }> = [];
   private powerUpMeshes = new Map<string, THREE.Object3D>();
   private finishBannerMat?: THREE.MeshStandardMaterial;
 
-  buildTrack(track: TrackDefinition, scene: THREE.Scene): void {
+  buildTrack(track: TrackDefinition): void {
     this.clear();
 
-    // Update sky/background/fog per theme
-    if (track.theme === 'lava_factory') {
-      scene.background = new THREE.Color('#2d1b2e');
-      scene.fog = new THREE.FogExp2('#2d1b2e', 0.0028);
-    } else if (track.theme === 'candy_chaos') {
-      scene.background = new THREE.Color('#fbcfe8');
-      scene.fog = new THREE.FogExp2('#fbcfe8', 0.0022);
-    } else {
-      scene.background = new THREE.Color('#60a5fa');
-      scene.fog = new THREE.FogExp2('#93c5fd', 0.002);
-    }
-
-    // Sea / Lava / Cloud floor plane far below
-    if (track.theme === 'lava_factory') {
-      const lava = new THREE.Mesh(
-        new THREE.PlaneGeometry(900, 900),
-        new THREE.MeshBasicMaterial({ color: '#ff5722' })
-      );
-      lava.rotation.x = -Math.PI / 2;
-      lava.position.y = track.fallLimitY - 2;
-      this.group.add(lava);
-    } else {
-      const cloudSea = new THREE.Mesh(
-        new THREE.PlaneGeometry(900, 900),
-        new THREE.MeshBasicMaterial({
-          color: track.theme === 'candy_chaos' ? '#fce7f3' : '#e0f2fe',
-          transparent: true,
-          opacity: 0.65,
-        })
-      );
-      cloudSea.rotation.x = -Math.PI / 2;
-      cloudSea.position.y = track.fallLimitY - 6;
-      this.group.add(cloudSea);
+    // Suspended-in-air / bottomless void atmosphere: sparse distant wisps or orbital particles (NO ground collider or flat floor!)
+    if (track.theme === 'space_station') {
+      const starGeo = new THREE.OctahedronGeometry(0.45, 0);
+      const starMat = new THREE.MeshBasicMaterial({ color: '#e0e7ff', transparent: true, opacity: 0.75 });
+      for (let i = 0; i < 60; i++) {
+        const s = new THREE.Mesh(starGeo, starMat);
+        const a = (i / 60) * Math.PI * 2;
+        const r = 140 + (i % 5) * 45;
+        s.position.set(Math.cos(a) * r, -30 + (i % 7) * 14, Math.sin(a) * r);
+        this.group.add(s);
+      }
     }
 
     const roadTex = getRoadTexture(track.theme);
-    const curbTex = getHazardStripeTexture(
-      track.theme === 'candy_chaos' ? '#ff80ab' : '#ef4444',
-      '#ffffff'
-    );
+    const curbTex = getCurbTexture(track.theme);
 
     if (track.samples && track.samples.length >= 2) {
-      // Group samples by ribbonId to generate continuous seamless curved meshes
       const byRibbon = new Map<string, TrackSample[]>();
       for (const s of track.samples) {
         if (!byRibbon.has(s.ribbonId)) byRibbon.set(s.ribbonId, []);
@@ -75,6 +57,9 @@ export class TrackRenderer {
       }
       for (const ribbonSamples of byRibbon.values()) {
         this.buildSmoothRibbonMesh(ribbonSamples, track.theme, roadTex, curbTex);
+        if (!ribbonSamples[0]?.isAlternate) {
+          this.buildCornerChevronSigns(ribbonSamples);
+        }
       }
     } else {
       for (const seg of track.segments) {
@@ -87,7 +72,11 @@ export class TrackRenderer {
       this.buildCheckpointArch(cp.position, cp.yaw, cp.width, cp.index);
     }
 
-    // Finish gate on first finish segment
+    // Start & Finish gates
+    const startSeg = track.segments.find((s) => s.kind === 'start');
+    if (startSeg) {
+      this.buildStartBanners(startSeg);
+    }
     const finishSeg = track.segments.find((s) => s.kind === 'finish');
     if (finishSeg) {
       this.buildFinishGate(finishSeg);
@@ -99,18 +88,23 @@ export class TrackRenderer {
       const boxGroup = new THREE.Group();
       boxGroup.position.set(pos.x, pos.y, pos.z);
       const cube = new THREE.Mesh(
-        new THREE.BoxGeometry(1.3, 1.3, 1.3),
+        new THREE.BoxGeometry(1.25, 1.25, 1.25),
         new THREE.MeshStandardMaterial({
           color: '#fbbf24',
           emissive: '#f59e0b',
-          emissiveIntensity: 0.35,
+          emissiveIntensity: 0.3,
           roughness: 0.25,
         })
       );
       cube.castShadow = true;
       const halo = new THREE.Mesh(
-        new THREE.OctahedronGeometry(1.18, 0),
-        new THREE.MeshBasicMaterial({ color: '#fef08a', wireframe: true, transparent: true, opacity: 0.5 })
+        new THREE.OctahedronGeometry(1.12, 0),
+        new THREE.MeshBasicMaterial({
+          color: '#fef08a',
+          wireframe: true,
+          transparent: true,
+          opacity: 0.45,
+        })
       );
       boxGroup.add(cube, halo);
       this.powerUpMeshes.set(`pbox_${i}`, boxGroup);
@@ -121,11 +115,14 @@ export class TrackRenderer {
     for (let i = 0; i < track.decorations.length; i++) {
       this.buildDecoration(track.decorations[i], track.theme, i);
     }
+
+    // Optional proving grounds surface zones, speed bumps & barriers
+    this.buildArenaFeatures(track);
   }
 
   /**
-   * Builds continuous extruded curved ribbon meshes:
-   * road deck, sculpted underside hull, left/right striped curbs, guardrails, and ramp glow strips.
+   * Builds smooth continuous curved road, underside hull, anti-moire curbs,
+   * guardrails, and ramp glow strips without self-shadow striping.
    */
   private buildSmoothRibbonMesh(
     samples: TrackSample[],
@@ -139,8 +136,8 @@ export class TrackRenderer {
       offsetFn: (s: TrackSample) => { left: THREE.Vector3; right: THREE.Vector3; n: THREE.Vector3 },
       vScale: number,
       material: THREE.Material,
-      castShadow = true,
-      receiveShadow = true
+      castShadow: boolean,
+      receiveShadow: boolean
     ) => {
       const positions: number[] = [];
       const normals: number[] = [];
@@ -179,12 +176,13 @@ export class TrackRenderer {
     const isShortcut = samples[0].isAlternate;
     const roadMat = new THREE.MeshStandardMaterial({
       map: rTex,
-      color: isShortcut ? '#a5f3fc' : '#ffffff',
-      roughness: 0.62,
-      side: THREE.DoubleSide,
+      color: isShortcut ? '#bae6fd' : '#ffffff',
+      roughness: 0.78,
+      metalness: 0.02,
+      side: THREE.FrontSide,
     });
 
-    // 1. Continuous curved top road deck
+    // 1. Clean velvety top road deck (receiveShadow=true, castShadow=false -> ZERO self-shadow striping!)
     buildStrip(
       (s) => {
         const c = new THREE.Vector3(s.position.x, s.position.y, s.position.z);
@@ -197,26 +195,26 @@ export class TrackRenderer {
           n,
         };
       },
-      10,
+      14,
       roadMat,
-      true,
+      false,
       true
     );
 
-    // 2. Continuous sculpted underside body + side walls for solid 3D thickness
+    // 2. Soft pastel underside hull & bevel skirts
     const trimColor =
       theme === 'candy_chaos'
-        ? '#f472b6'
+        ? '#f9a8d4'
         : theme === 'lava_factory'
-        ? '#475569'
-        : '#34d399';
+        ? '#525f7a'
+        : '#5eead4';
     const underMat = new THREE.MeshStandardMaterial({
       color: trimColor,
-      roughness: 0.78,
+      roughness: 0.65,
+      metalness: 0.04,
       side: THREE.DoubleSide,
     });
 
-    // Side skirts (left & right vertical faces) + bottom belly
     for (const side of [-1, 1]) {
       buildStrip(
         (s) => {
@@ -225,12 +223,12 @@ export class TrackRenderer {
           const n = new THREE.Vector3(s.normal.x, s.normal.y, s.normal.z);
           const hw = s.width * 0.5;
           const topEdge = c.clone().addScaledVector(r, side * hw);
-          const botEdge = c.clone().addScaledVector(r, side * (hw * 0.86)).addScaledVector(n, -1.25);
+          const botEdge = c.clone().addScaledVector(r, side * (hw * 0.84)).addScaledVector(n, -1.35);
           return side < 0
             ? { left: botEdge, right: topEdge, n: r.clone().multiplyScalar(-1) }
             : { left: topEdge, right: botEdge, n: r };
         },
-        10,
+        14,
         underMat,
         true,
         false
@@ -242,26 +240,27 @@ export class TrackRenderer {
         const c = new THREE.Vector3(s.position.x, s.position.y, s.position.z);
         const r = new THREE.Vector3(s.right.x, s.right.y, s.right.z);
         const n = new THREE.Vector3(s.normal.x, s.normal.y, s.normal.z);
-        const hw = s.width * 0.43;
+        const hw = s.width * 0.42;
         return {
-          left: c.clone().addScaledVector(r, hw).addScaledVector(n, -1.25),
-          right: c.clone().addScaledVector(r, -hw).addScaledVector(n, -1.25),
+          left: c.clone().addScaledVector(r, hw).addScaledVector(n, -1.35),
+          right: c.clone().addScaledVector(r, -hw).addScaledVector(n, -1.35),
           n: n.clone().multiplyScalar(-1),
         };
       },
-      10,
+      14,
       underMat,
-      false,
+      true,
       false
     );
 
-    // 3. Continuous striped curbs along both curved road edges
+    // 3. Clean alternating non-moire curbs
     const cTex = baseCurbTex.clone();
     cTex.needsUpdate = true;
     const curbMat = new THREE.MeshStandardMaterial({
       map: cTex,
-      roughness: 0.48,
-      side: THREE.DoubleSide,
+      roughness: 0.58,
+      metalness: 0.03,
+      side: THREE.FrontSide,
     });
 
     for (const side of [-1, 1]) {
@@ -271,25 +270,29 @@ export class TrackRenderer {
           const r = new THREE.Vector3(s.right.x, s.right.y, s.right.z);
           const n = new THREE.Vector3(s.normal.x, s.normal.y, s.normal.z);
           const inner = s.width * 0.5 - 0.55;
-          const outer = s.width * 0.5 + 0.12;
-          const pIn = c.clone().addScaledVector(r, side * inner).addScaledVector(n, 0.1);
-          const pOut = c.clone().addScaledVector(r, side * outer).addScaledVector(n, 0.14);
+          const outer = s.width * 0.5 + 0.14;
+          const pIn = c.clone().addScaledVector(r, side * inner).addScaledVector(n, 0.06);
+          const pOut = c.clone().addScaledVector(r, side * outer).addScaledVector(n, 0.12);
           return side < 0 ? { left: pOut, right: pIn, n } : { left: pIn, right: pOut, n };
         },
-        4,
+        6.5,
         curbMat,
         false,
         true
       );
     }
 
-    // 4. Smooth guardrails along flagged runs + posts
+    // 4. Smooth rounded guardrails + cute posts
     const railMat = new THREE.MeshStandardMaterial({
-      color: '#f8fafc',
+      color: '#fffdf7',
       roughness: 0.35,
       side: THREE.DoubleSide,
     });
-    const postGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.8, 8);
+    const postMat = new THREE.MeshStandardMaterial({
+      color: '#38bdf8',
+      roughness: 0.38,
+    });
+    const postGeo = new THREE.CylinderGeometry(0.13, 0.15, 0.85, 10);
 
     let run: TrackSample[] = [];
     const flushRailRun = () => {
@@ -303,17 +306,17 @@ export class TrackRenderer {
             const c = new THREE.Vector3(s.position.x, s.position.y, s.position.z);
             const r = new THREE.Vector3(s.right.x, s.right.y, s.right.z);
             const n = new THREE.Vector3(s.normal.x, s.normal.y, s.normal.z);
-            const basePt = c.clone().addScaledVector(r, side * (s.width * 0.5 + 0.15));
-            const top = basePt.clone().addScaledVector(n, 0.82);
-            const bot = basePt.clone().addScaledVector(n, 0.42);
+            const basePt = c.clone().addScaledVector(r, side * (s.width * 0.5 + 0.16));
+            const top = basePt.clone().addScaledVector(n, 0.8);
+            const bot = basePt.clone().addScaledVector(n, 0.44);
             positions.push(bot.x, bot.y, bot.z, top.x, top.y, top.z);
             if (i < localRun.length - 1) {
               const b = i * 2;
               indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
             }
             if (i % 4 === 0) {
-              const post = new THREE.Mesh(postGeo, railMat);
-              post.position.copy(basePt).addScaledVector(n, 0.4);
+              const post = new THREE.Mesh(postGeo, postMat);
+              post.position.copy(basePt).addScaledVector(n, 0.42);
               this.group.add(post);
             }
           }
@@ -335,10 +338,10 @@ export class TrackRenderer {
 
     // 5. Smooth glowing boost strips along curved/sloped ramps
     const rampMat = new THREE.MeshBasicMaterial({
-      color: '#facc15',
+      color: '#fde047',
       transparent: true,
-      opacity: 0.48,
-      side: THREE.DoubleSide,
+      opacity: 0.42,
+      side: THREE.FrontSide,
     });
     let rampRun: TrackSample[] = [];
     const flushRampRun = () => {
@@ -351,9 +354,9 @@ export class TrackRenderer {
           const c = new THREE.Vector3(s.position.x, s.position.y, s.position.z);
           const r = new THREE.Vector3(s.right.x, s.right.y, s.right.z);
           const n = new THREE.Vector3(s.normal.x, s.normal.y, s.normal.z);
-          const hw = s.width * 0.25;
-          const pL = c.clone().addScaledVector(r, -hw).addScaledVector(n, 0.05);
-          const pR = c.clone().addScaledVector(r, hw).addScaledVector(n, 0.05);
+          const hw = s.width * 0.22;
+          const pL = c.clone().addScaledVector(r, -hw).addScaledVector(n, 0.04);
+          const pR = c.clone().addScaledVector(r, hw).addScaledVector(n, 0.04);
           positions.push(pL.x, pL.y, pL.z, pR.x, pR.y, pR.z);
           if (i < local.length - 1) {
             const b = i * 2;
@@ -373,6 +376,65 @@ export class TrackRenderer {
       else flushRampRun();
     }
     flushRampRun();
+  }
+
+  /**
+   * Places tasteful curved arcade chevron signs outside tight turns for readability & style.
+   */
+  private buildCornerChevronSigns(samples: TrackSample[]): void {
+    const signMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.35 });
+    const postMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.4 });
+    let cooldown = 0;
+    for (let i = 3; i < samples.length - 3; i++) {
+      if (cooldown > 0) {
+        cooldown--;
+        continue;
+      }
+      const prev = samples[i - 2];
+      const curr = samples[i];
+      const next = samples[i + 2];
+      const yaw0 = Math.atan2(prev.tangent.x, prev.tangent.z);
+      const yaw1 = Math.atan2(next.tangent.x, next.tangent.z);
+      let diff = yaw1 - yaw0;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+
+      if (Math.abs(diff) > 0.14 && curr.kind === 'road') {
+        const outerSide = diff > 0 ? -1 : 1;
+        const px = curr.position.x + curr.right.x * outerSide * (curr.width * 0.5 + 1.2);
+        const py = curr.position.y + curr.right.y * outerSide * (curr.width * 0.5 + 1.2);
+        const pz = curr.position.z + curr.right.z * outerSide * (curr.width * 0.5 + 1.2);
+
+        const g = new THREE.Group();
+        g.position.set(px, py, pz);
+        g.rotation.y = Math.atan2(curr.tangent.x, curr.tangent.z);
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.8, 8), postMat);
+        post.position.y = 0.9;
+        const board = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.9, 0.18), signMat);
+        board.position.y = 1.85;
+        g.add(post, board);
+        this.group.add(g);
+        cooldown = 7;
+      }
+    }
+  }
+
+  private buildStartBanners(seg: TrackSegment): void {
+    const yaw = segmentYaw(seg);
+    const g = new THREE.Group();
+    g.position.set(seg.start.x, seg.start.y, seg.start.z);
+    g.rotation.y = yaw;
+    const colors = ['#ff6b6b', '#facc15', '#4ade80', '#38bdf8', '#f472b6'];
+    for (let i = 0; i < 6; i++) {
+      const flag = new THREE.Mesh(
+        new THREE.ConeGeometry(0.45, 0.95, 4),
+        new THREE.MeshStandardMaterial({ color: colors[i % colors.length], roughness: 0.4 })
+      );
+      flag.rotation.x = Math.PI;
+      flag.position.set(-seg.width * 0.36 + i * (seg.width * 0.145), 5.8, 12);
+      g.add(flag);
+    }
+    this.group.add(g);
   }
 
   private buildSegmentMesh(
@@ -402,57 +464,46 @@ export class TrackRenderer {
 
     const tex = baseRoadTex.clone();
     tex.needsUpdate = true;
-    tex.repeat.set(1, Math.max(1, Math.round(len3 / 10)));
+    tex.repeat.set(1, Math.max(1, Math.round(len3 / 14)));
 
     const isShortcut = seg.kind === 'shortcut';
-    const isRamp = seg.kind === 'ramp';
-    const deckColor = isRamp ? '#fef08a' : isShortcut ? '#a5f3fc' : '#ffffff';
-
     const deck = new THREE.Mesh(
       new THREE.BoxGeometry(seg.width, 0.8, len3 + 0.6),
       new THREE.MeshStandardMaterial({
         map: tex,
-        color: deckColor,
-        roughness: 0.65,
+        color: isShortcut ? '#bae6fd' : '#ffffff',
+        roughness: 0.78,
+        metalness: 0.02,
       })
     );
     deck.position.y = -0.4;
     deck.receiveShadow = true;
-    deck.castShadow = true;
+    deck.castShadow = false;
     segGroup.add(deck);
 
     const trimColor =
       theme === 'candy_chaos'
-        ? '#f472b6'
+        ? '#f9a8d4'
         : theme === 'lava_factory'
-        ? '#475569'
-        : '#34d399';
+        ? '#525f7a'
+        : '#5eead4';
     const under = new THREE.Mesh(
       new THREE.BoxGeometry(seg.width * 0.88, 1.1, len3 * 0.96),
-      new THREE.MeshStandardMaterial({ color: trimColor, roughness: 0.75 })
+      new THREE.MeshStandardMaterial({ color: trimColor, roughness: 0.7 })
     );
     under.position.y = -1.25;
+    under.castShadow = true;
     segGroup.add(under);
 
     const cTex = baseCurbTex.clone();
     cTex.needsUpdate = true;
-    cTex.repeat.set(1, Math.max(2, Math.round(len3 / 4)));
-    const curbMat = new THREE.MeshStandardMaterial({ map: cTex, roughness: 0.5 });
+    cTex.repeat.set(1, Math.max(1, Math.round(len3 / 6)));
+    const curbMat = new THREE.MeshStandardMaterial({ map: cTex, roughness: 0.55 });
 
     for (const side of [-1, 1]) {
       const curb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.25, len3 + 0.4), curbMat);
       curb.position.set(side * (seg.width * 0.5 - 0.15), 0.1, 0);
       segGroup.add(curb);
-
-      if (seg.guardRails) {
-        const rail = new THREE.Mesh(
-          new THREE.BoxGeometry(0.28, 0.9, len3 + 0.2),
-          new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.4 })
-        );
-        rail.position.set(side * (seg.width * 0.5 + 0.15), 0.55, 0);
-        rail.castShadow = true;
-        segGroup.add(rail);
-      }
     }
 
     this.group.add(segGroup);
@@ -463,27 +514,33 @@ export class TrackRenderer {
     g.position.set(pos.x, pos.y, pos.z);
     g.rotation.y = yaw;
 
-    const pillarMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.35 });
+    const pillarMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.3 });
     for (const sx of [-width * 0.46, width * 0.46]) {
-      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, 6.5, 12), pillarMat);
-      p.position.set(sx, 3.25, 0);
+      const p = new THREE.Mesh(new THREE.CapsuleGeometry(0.45, 5.5, 6, 12), pillarMat);
+      p.position.set(sx, 3.1, 0);
       p.castShadow = true;
       g.add(p);
     }
 
     const banner = new THREE.Mesh(
-      new THREE.BoxGeometry(width * 0.96, 1.25, 0.7),
-      new THREE.MeshStandardMaterial({ color: '#0ea5e9', emissive: '#0284c7', emissiveIntensity: 0.4 })
+      new THREE.CapsuleGeometry(0.55, width * 0.86, 6, 12),
+      new THREE.MeshStandardMaterial({
+        color: '#0ea5e9',
+        emissive: '#0284c7',
+        emissiveIntensity: 0.35,
+        roughness: 0.25,
+      })
     );
-    banner.position.y = 6.5;
+    banner.rotation.z = Math.PI / 2;
+    banner.position.y = 6.3;
     g.add(banner);
 
     const pad = new THREE.Mesh(
-      new THREE.PlaneGeometry(width * 0.92, 2.2),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.35 })
+      new THREE.PlaneGeometry(width * 0.9, 2.0),
+      new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.26 })
     );
     pad.rotation.x = -Math.PI / 2;
-    pad.position.y = 0.05;
+    pad.position.y = 0.04;
     g.add(pad);
 
     void index;
@@ -505,16 +562,21 @@ export class TrackRenderer {
 
     for (const sx of [-seg.width * 0.48, seg.width * 0.48]) {
       const pole = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.55, 0.7, 8.2, 14),
-        new THREE.MeshStandardMaterial({ color: '#fbbf24', roughness: 0.3 })
+        new THREE.CapsuleGeometry(0.55, 7.2, 6, 12),
+        new THREE.MeshStandardMaterial({ color: '#fbbf24', roughness: 0.28 })
       );
-      pole.position.set(sx, 4.1, 0);
+      pole.position.set(sx, 4.0, 0);
       pole.castShadow = true;
-      g.add(pole);
+      const cap = new THREE.Mesh(
+        new THREE.SphereGeometry(0.85, 12, 10),
+        new THREE.MeshStandardMaterial({ color: '#ff6b6b', roughness: 0.3 })
+      );
+      cap.position.set(sx, 8.3, 0);
+      g.add(pole, cap);
     }
 
-    const topBar = new THREE.Mesh(new THREE.BoxGeometry(seg.width, 2.0, 1.0), this.finishBannerMat);
-    topBar.position.y = 7.8;
+    const topBar = new THREE.Mesh(new THREE.BoxGeometry(seg.width, 2.0, 0.9), this.finishBannerMat);
+    topBar.position.y = 7.7;
     g.add(topBar);
 
     const line = new THREE.Mesh(
@@ -522,7 +584,7 @@ export class TrackRenderer {
       new THREE.MeshBasicMaterial({ map: checker })
     );
     line.rotation.x = -Math.PI / 2;
-    line.position.y = 0.06;
+    line.position.y = 0.05;
     g.add(line);
 
     this.group.add(g);
@@ -536,31 +598,36 @@ export class TrackRenderer {
     switch (dec.kind) {
       case 'island': {
         const s = dec.scale;
+        const grassColor = theme === 'candy_chaos' ? '#f9a8d4' : '#4ade80';
         const top = new THREE.Mesh(
-          new THREE.CylinderGeometry(s * 0.65, s * 0.55, 2.5, 10),
-          new THREE.MeshStandardMaterial({
-            color: theme === 'candy_chaos' ? '#f9a8d4' : '#4ade80',
-            roughness: 0.8,
-          })
+          new THREE.CylinderGeometry(s * 0.64, s * 0.56, 2.6, 16),
+          new THREE.MeshStandardMaterial({ color: grassColor, roughness: 0.8 })
         );
+        const rim = new THREE.Mesh(
+          new THREE.TorusGeometry(s * 0.58, 0.9, 8, 18),
+          new THREE.MeshStandardMaterial({ color: grassColor, roughness: 0.8 })
+        );
+        rim.rotation.x = Math.PI / 2;
+        rim.position.y = 0.9;
         const rock = new THREE.Mesh(
-          new THREE.ConeGeometry(s * 0.58, s * 0.9, 8),
-          new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.9 })
+          new THREE.ConeGeometry(s * 0.56, s * 0.88, 12),
+          new THREE.MeshStandardMaterial({ color: '#a16207', roughness: 0.9 })
         );
         rock.rotation.x = Math.PI;
-        rock.position.y = -s * 0.45 - 1.0;
-        g.add(top, rock);
+        rock.position.y = -s * 0.44 - 1.1;
+        g.add(top, rim, rock);
         break;
       }
 
       case 'cloud': {
-        const cloudMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.9 });
+        const cloudMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.92 });
         for (const [cx, cy, cz, r] of [
-          [0, 0, 0, 1.3],
-          [1.2, -0.2, 0.2, 1.0],
-          [-1.2, -0.2, -0.1, 1.0],
+          [0, 0, 0, 1.35],
+          [1.2, -0.2, 0.2, 1.05],
+          [-1.2, -0.2, -0.1, 1.05],
+          [0.35, 0.5, -0.2, 0.92],
         ]) {
-          const puff = new THREE.Mesh(new THREE.SphereGeometry(r * dec.scale, 12, 10), cloudMat);
+          const puff = new THREE.Mesh(new THREE.SphereGeometry(r * dec.scale, 14, 12), cloudMat);
           puff.position.set(cx * dec.scale, cy * dec.scale, cz * dec.scale);
           g.add(puff);
         }
@@ -571,16 +638,21 @@ export class TrackRenderer {
       case 'balloon': {
         const s = dec.scale;
         const env = new THREE.Mesh(
-          new THREE.SphereGeometry(1.8 * s, 14, 12),
-          new THREE.MeshStandardMaterial({ color: dec.color ?? '#ff5252', roughness: 0.4 })
+          new THREE.SphereGeometry(1.8 * s, 18, 14),
+          new THREE.MeshStandardMaterial({ color: dec.color ?? '#ff5252', roughness: 0.35 })
         );
         env.scale.y = 1.25;
+        const band = new THREE.Mesh(
+          new THREE.TorusGeometry(1.78 * s, 0.16 * s, 8, 22),
+          new THREE.MeshStandardMaterial({ color: '#fffbeb', roughness: 0.4 })
+        );
+        band.rotation.x = Math.PI / 2;
         const basket = new THREE.Mesh(
-          new THREE.BoxGeometry(0.9 * s, 0.7 * s, 0.9 * s),
-          new THREE.MeshStandardMaterial({ color: '#92400e' })
+          new THREE.CylinderGeometry(0.55 * s, 0.45 * s, 0.7 * s, 10),
+          new THREE.MeshStandardMaterial({ color: '#a16207', roughness: 0.8 })
         );
         basket.position.y = -2.8 * s;
-        g.add(env, basket);
+        g.add(env, band, basket);
         this.animatedProps.push({ mesh: g, kind: 'balloon', baseY: dec.position.y, phase: idx * 1.5 });
         break;
       }
@@ -588,33 +660,40 @@ export class TrackRenderer {
       case 'windmill': {
         const s = dec.scale;
         const tower = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.9 * s, 1.4 * s, 7 * s, 10),
-          new THREE.MeshStandardMaterial({ color: '#f8fafc' })
+          new THREE.CylinderGeometry(0.9 * s, 1.45 * s, 7 * s, 14),
+          new THREE.MeshStandardMaterial({ color: '#fffdf7', roughness: 0.6 })
         );
         tower.position.y = 3.5 * s;
+        const cap = new THREE.Mesh(
+          new THREE.SphereGeometry(1.0 * s, 12, 10),
+          new THREE.MeshStandardMaterial({ color: '#fb7185', roughness: 0.4 })
+        );
+        cap.position.y = 7.0 * s;
         const blades = new THREE.Group();
         blades.position.set(0, 6.2 * s, 1.1 * s);
         for (let i = 0; i < 4; i++) {
           const b = new THREE.Mesh(
-            new THREE.BoxGeometry(0.55 * s, 3.8 * s, 0.1 * s),
-            new THREE.MeshStandardMaterial({ color: '#f97316' })
+            new THREE.CapsuleGeometry(0.28 * s, 3.1 * s, 4, 8),
+            new THREE.MeshStandardMaterial({ color: '#fb923c', roughness: 0.4 })
           );
+          b.position.y = Math.cos((i * Math.PI) / 2) * 1.6 * s;
+          b.position.x = -Math.sin((i * Math.PI) / 2) * 1.6 * s;
           b.rotation.z = (i * Math.PI) / 2;
           blades.add(b);
         }
-        g.add(tower, blades);
+        g.add(tower, cap, blades);
         this.animatedProps.push({ mesh: blades, kind: 'spinZ', baseY: blades.position.y, phase: idx });
         break;
       }
 
       case 'donut': {
         const dough = new THREE.Mesh(
-          new THREE.TorusGeometry(dec.scale, dec.scale * 0.42, 12, 24),
-          new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.6 })
+          new THREE.TorusGeometry(dec.scale, dec.scale * 0.42, 14, 28),
+          new THREE.MeshStandardMaterial({ color: '#d97706', roughness: 0.55 })
         );
         const icing = new THREE.Mesh(
-          new THREE.TorusGeometry(dec.scale, dec.scale * 0.44, 12, 24),
-          new THREE.MeshStandardMaterial({ color: dec.color ?? '#ff80ab', roughness: 0.3 })
+          new THREE.TorusGeometry(dec.scale, dec.scale * 0.44, 14, 28),
+          new THREE.MeshStandardMaterial({ color: dec.color ?? '#ff80ab', roughness: 0.25 })
         );
         icing.position.y = 0.2;
         g.add(dough, icing);
@@ -625,13 +704,13 @@ export class TrackRenderer {
       case 'lollipop':
       case 'candy_cane': {
         const stick = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.25 * dec.scale, 0.25 * dec.scale, 5 * dec.scale, 10),
-          new THREE.MeshStandardMaterial({ color: '#ffffff' })
+          new THREE.CylinderGeometry(0.25 * dec.scale, 0.25 * dec.scale, 5 * dec.scale, 12),
+          new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.4 })
         );
         stick.position.y = 2.5 * dec.scale;
         const head = new THREE.Mesh(
-          new THREE.CylinderGeometry(1.5 * dec.scale, 1.5 * dec.scale, 0.5 * dec.scale, 18),
-          new THREE.MeshStandardMaterial({ color: dec.color ?? '#ff4081' })
+          new THREE.CylinderGeometry(1.5 * dec.scale, 1.5 * dec.scale, 0.5 * dec.scale, 22),
+          new THREE.MeshStandardMaterial({ color: dec.color ?? '#ff4081', roughness: 0.25 })
         );
         head.rotation.x = Math.PI / 2;
         head.position.y = 5.5 * dec.scale;
@@ -641,8 +720,8 @@ export class TrackRenderer {
 
       case 'gear': {
         const wheel = new THREE.Mesh(
-          new THREE.CylinderGeometry(dec.scale, dec.scale, 1.2, 12),
-          new THREE.MeshStandardMaterial({ color: '#475569', metalness: 0.5, roughness: 0.4 })
+          new THREE.CylinderGeometry(dec.scale, dec.scale, 1.2, 16),
+          new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.45, roughness: 0.38 })
         );
         wheel.rotation.x = Math.PI / 2;
         g.add(wheel);
@@ -656,7 +735,8 @@ export class TrackRenderer {
           new THREE.MeshStandardMaterial({
             color: dec.color ?? '#ff6d00',
             emissive: dec.color ?? '#ff3d00',
-            emissiveIntensity: 0.4,
+            emissiveIntensity: 0.35,
+            roughness: 0.2,
           })
         );
         cry.scale.y = 2.1;
@@ -666,27 +746,242 @@ export class TrackRenderer {
 
       case 'pipe': {
         const pipe = new THREE.Mesh(
-          new THREE.CylinderGeometry(dec.scale * 0.7, dec.scale * 0.7, dec.scale * 5, 12),
-          new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.4, roughness: 0.4 })
+          new THREE.CylinderGeometry(dec.scale * 0.7, dec.scale * 0.7, dec.scale * 5, 14),
+          new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.4, roughness: 0.38 })
         );
         g.add(pipe);
         break;
       }
 
+      case 'house': {
+        const s = dec.scale;
+        const walls = new THREE.Mesh(
+          new THREE.BoxGeometry(3.2 * s, 2.4 * s, 2.8 * s),
+          new THREE.MeshStandardMaterial({ color: dec.color ?? '#fb7185', roughness: 0.65 })
+        );
+        walls.position.y = 1.2 * s;
+        walls.castShadow = true;
+        const roof = new THREE.Mesh(
+          new THREE.ConeGeometry(2.6 * s, 1.8 * s, 4),
+          new THREE.MeshStandardMaterial({ color: '#fef08a', roughness: 0.55 })
+        );
+        roof.rotation.y = Math.PI / 4;
+        roof.position.y = 3.25 * s;
+        const door = new THREE.Mesh(
+          new THREE.BoxGeometry(0.7 * s, 1.2 * s, 0.15 * s),
+          new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.8 })
+        );
+        door.position.set(0, 0.6 * s, 1.42 * s);
+        g.add(walls, roof, door);
+        break;
+      }
+
+      case 'pirate_ship': {
+        const s = dec.scale;
+        const hull = new THREE.Mesh(
+          new THREE.BoxGeometry(2.6 * s, 1.5 * s, 6.4 * s),
+          new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.75 })
+        );
+        hull.position.y = 0.8 * s;
+        const mast = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.18 * s, 0.24 * s, 5.2 * s, 10),
+          new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.8 })
+        );
+        mast.position.y = 3.6 * s;
+        const sail = new THREE.Mesh(
+          new THREE.BoxGeometry(2.8 * s, 2.5 * s, 0.18 * s),
+          new THREE.MeshStandardMaterial({ color: '#fffbeb', roughness: 0.5 })
+        );
+        sail.position.set(0, 3.8 * s, 0.2 * s);
+        g.add(hull, mast, sail);
+        this.animatedProps.push({ mesh: g, kind: 'balloon', baseY: dec.position.y, phase: idx * 0.9 });
+        break;
+      }
+
+      case 'palm': {
+        const s = dec.scale;
+        const trunk = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.24 * s, 0.44 * s, 3.6 * s, 10),
+          new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.85 })
+        );
+        trunk.position.y = 1.8 * s;
+        trunk.rotation.z = 0.12;
+        const leafMat = new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.65 });
+        for (let i = 0; i < 5; i++) {
+          const leaf = new THREE.Mesh(new THREE.CapsuleGeometry(0.24 * s, 1.4 * s, 4, 8), leafMat);
+          const a = (i / 5) * Math.PI * 2;
+          leaf.position.set(Math.cos(a) * 0.95 * s - 0.15 * s, 3.5 * s, Math.sin(a) * 0.95 * s);
+          leaf.rotation.z = -Math.cos(a) * 1.1;
+          leaf.rotation.x = Math.sin(a) * 1.1;
+          g.add(leaf);
+        }
+        g.add(trunk);
+        break;
+      }
+
+      case 'cabin': {
+        const s = dec.scale;
+        const base = new THREE.Mesh(
+          new THREE.BoxGeometry(3.0 * s, 2.1 * s, 2.6 * s),
+          new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.82 })
+        );
+        base.position.y = 1.05 * s;
+        const roof = new THREE.Mesh(
+          new THREE.ConeGeometry(2.5 * s, 1.7 * s, 4),
+          new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.5 })
+        );
+        roof.rotation.y = Math.PI / 4;
+        roof.position.y = 2.9 * s;
+        g.add(base, roof);
+        break;
+      }
+
+      case 'pine': {
+        const s = dec.scale;
+        const trunk = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.28 * s, 0.42 * s, 1.8 * s, 8),
+          new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.85 })
+        );
+        trunk.position.y = 0.9 * s;
+        const pineMat = new THREE.MeshStandardMaterial({ color: '#0f766e', roughness: 0.72 });
+        const snowMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.6 });
+        for (let i = 0; i < 3; i++) {
+          const cone = new THREE.Mesh(new THREE.ConeGeometry((1.5 - i * 0.32) * s, 1.6 * s, 10), pineMat);
+          cone.position.y = (2.1 + i * 1.0) * s;
+          const cap = new THREE.Mesh(new THREE.ConeGeometry((0.75 - i * 0.14) * s, 0.55 * s, 10), snowMat);
+          cap.position.y = (2.6 + i * 1.0) * s;
+          g.add(cone, cap);
+        }
+        g.add(trunk);
+        break;
+      }
+
+      case 'skyscraper': {
+        const s = dec.scale;
+        const tower = new THREE.Mesh(
+          new THREE.BoxGeometry(3.2 * s, 12 * s, 3.2 * s),
+          new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.35, metalness: 0.4 })
+        );
+        tower.position.y = 6 * s;
+        const neonStrip = new THREE.Mesh(
+          new THREE.BoxGeometry(3.3 * s, 0.35 * s, 3.3 * s),
+          new THREE.MeshBasicMaterial({ color: dec.color ?? '#22d3ee' })
+        );
+        neonStrip.position.y = 11.4 * s;
+        const neonStrip2 = neonStrip.clone();
+        neonStrip2.position.y = 7.2 * s;
+        g.add(tower, neonStrip, neonStrip2);
+        break;
+      }
+
+      case 'neon_arch': {
+        const s = dec.scale;
+        const torus = new THREE.Mesh(
+          new THREE.TorusGeometry(9.2 * s, 0.38 * s, 10, 28, Math.PI),
+          new THREE.MeshBasicMaterial({ color: dec.color ?? '#22d3ee' })
+        );
+        g.add(torus);
+        break;
+      }
+
+      case 'toy_block': {
+        const s = dec.scale;
+        const block = new THREE.Mesh(
+          new THREE.BoxGeometry(2.2 * s, 2.2 * s, 2.2 * s),
+          new THREE.MeshStandardMaterial({ color: dec.color ?? '#ef4444', roughness: 0.35 })
+        );
+        block.position.y = 1.1 * s;
+        const stud = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.45 * s, 0.45 * s, 0.35 * s, 12),
+          new THREE.MeshStandardMaterial({ color: dec.color ?? '#ef4444', roughness: 0.35 })
+        );
+        stud.position.y = 2.35 * s;
+        g.add(block, stud);
+        break;
+      }
+
+      case 'book_stack': {
+        const s = dec.scale;
+        const cols = ['#ef4444', '#3b82f6', '#22c55e'];
+        for (let i = 0; i < 3; i++) {
+          const book = new THREE.Mesh(
+            new THREE.BoxGeometry(3.6 * s, 0.8 * s, 2.6 * s),
+            new THREE.MeshStandardMaterial({ color: cols[i], roughness: 0.6 })
+          );
+          book.position.y = (0.4 + i * 0.85) * s;
+          book.rotation.y = (i - 1) * 0.18;
+          g.add(book);
+        }
+        break;
+      }
+
+      case 'pencil': {
+        const s = dec.scale;
+        const body = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.42 * s, 0.42 * s, 5.5 * s, 6),
+          new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.45 })
+        );
+        body.position.y = 2.75 * s;
+        const tip = new THREE.Mesh(
+          new THREE.ConeGeometry(0.42 * s, 1.1 * s, 6),
+          new THREE.MeshStandardMaterial({ color: '#fde68a', roughness: 0.7 })
+        );
+        tip.position.y = 6.0 * s;
+        const eraser = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.43 * s, 0.43 * s, 0.55 * s, 12),
+          new THREE.MeshStandardMaterial({ color: '#fb7185', roughness: 0.5 })
+        );
+        eraser.position.y = -0.25 * s;
+        g.add(body, tip, eraser);
+        break;
+      }
+
+      case 'planet': {
+        const s = dec.scale;
+        const sphere = new THREE.Mesh(
+          new THREE.SphereGeometry(s, 20, 16),
+          new THREE.MeshStandardMaterial({ color: dec.color ?? '#6366f1', roughness: 0.55 })
+        );
+        const ring = new THREE.Mesh(
+          new THREE.TorusGeometry(s * 1.48, s * 0.14, 8, 32),
+          new THREE.MeshStandardMaterial({ color: '#e0e7ff', roughness: 0.4 })
+        );
+        ring.rotation.x = Math.PI / 2.4;
+        g.add(sphere, ring);
+        this.animatedProps.push({ mesh: g, kind: 'spinY', baseY: dec.position.y, phase: idx });
+        break;
+      }
+
+      case 'asteroid': {
+        const rock = new THREE.Mesh(
+          new THREE.DodecahedronGeometry(dec.scale, 1),
+          new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.88 })
+        );
+        g.add(rock);
+        this.animatedProps.push({ mesh: g, kind: 'spinY', baseY: dec.position.y, phase: idx });
+        break;
+      }
+
       case 'tree':
       default: {
+        // Fluffy rounded cartoon bubble-tree instead of sharp cone
+        const s = dec.scale;
         const trunk = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.35 * dec.scale, 0.5 * dec.scale, 2.2 * dec.scale, 8),
-          new THREE.MeshStandardMaterial({ color: '#92400e' })
+          new THREE.CylinderGeometry(0.32 * s, 0.48 * s, 2.2 * s, 10),
+          new THREE.MeshStandardMaterial({ color: '#92400e', roughness: 0.85 })
         );
-        trunk.position.y = 1.1 * dec.scale;
-        const crown = new THREE.Mesh(
-          new THREE.ConeGeometry(1.6 * dec.scale, 3.2 * dec.scale, 9),
-          new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.75 })
-        );
-        crown.position.y = 3.2 * dec.scale;
-        crown.castShadow = true;
-        g.add(trunk, crown);
+        trunk.position.y = 1.1 * s;
+        const leafMat = new THREE.MeshStandardMaterial({ color: '#4ade80', roughness: 0.72 });
+        const puffMain = new THREE.Mesh(new THREE.SphereGeometry(1.45 * s, 14, 12), leafMat);
+        puffMain.position.y = 2.9 * s;
+        puffMain.castShadow = true;
+        const puffL = new THREE.Mesh(new THREE.SphereGeometry(1.05 * s, 12, 10), leafMat);
+        puffL.position.set(-0.9 * s, 2.55 * s, 0.2 * s);
+        const puffR = new THREE.Mesh(new THREE.SphereGeometry(1.0 * s, 12, 10), leafMat);
+        puffR.position.set(0.85 * s, 2.65 * s, -0.25 * s);
+        const puffTop = new THREE.Mesh(new THREE.SphereGeometry(0.95 * s, 12, 10), leafMat);
+        puffTop.position.set(0.1 * s, 3.85 * s, 0.1 * s);
+        g.add(trunk, puffMain, puffL, puffR, puffTop);
         break;
       }
     }
@@ -703,6 +998,15 @@ export class TrackRenderer {
       } else if (p.kind === 'spinY') {
         p.mesh.rotation.y = timeSec * 0.6 + p.phase;
       }
+    }
+
+    for (const mp of this.animatedMovingPlatforms) {
+      const osc = Math.sin(timeSec * mp.speed + mp.phaseOffset) * mp.amplitude;
+      mp.mesh.position.set(
+        mp.base.x + (mp.axis === 'x' ? osc : 0),
+        mp.base.y + (mp.axis === 'y' ? osc : 0),
+        mp.base.z + (mp.axis === 'z' ? osc : 0)
+      );
     }
 
     if (powerUpBoxes) {
@@ -727,6 +1031,170 @@ export class TrackRenderer {
       this.group.remove(this.group.children[0]);
     }
     this.animatedProps = [];
+    this.animatedMovingPlatforms = [];
     this.powerUpMeshes.clear();
   }
+
+  private buildArenaFeatures(track: TrackDefinition): void {
+    if (track.surfaceZones) {
+      const zoneColors: Record<string, string> = {
+        asphalt: '#334155',
+        ice: '#bae6fd',
+        oil: '#1e1b4b',
+        grass: '#4ade80',
+        sand: '#fde68a',
+        metal: '#94a3b8',
+        slime: '#84cc16',
+      };
+      for (const z of track.surfaceZones) {
+        const mesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(z.halfX * 2, z.halfZ * 2),
+          new THREE.MeshStandardMaterial({
+            color: zoneColors[z.surface] ?? '#94a3b8',
+            roughness: z.surface === 'ice' || z.surface === 'oil' ? 0.14 : 0.85,
+            metalness: z.surface === 'metal' ? 0.55 : 0.05,
+            transparent: true,
+            opacity: z.surface === 'asphalt' ? 0.25 : 0.85,
+          })
+        );
+        mesh.rotation.order = 'YXZ';
+        mesh.rotation.y = z.rotationY ?? 0;
+        mesh.rotation.x = -Math.PI / 2;
+        mesh.position.set(z.center.x, z.center.y + 0.03, z.center.z);
+        mesh.receiveShadow = true;
+        this.group.add(mesh);
+      }
+    }
+
+    if (track.speedBumps) {
+      const bumpMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.45 });
+      for (const b of track.speedBumps) {
+        const geom = new THREE.BoxGeometry(b.width, b.height, b.length, 1, 1, 8);
+        const pos = geom.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const zNorm = (pos.getZ(i) + b.length * 0.5) / Math.max(0.01, b.length);
+          const arch = Math.sin(clamp01(zNorm) * Math.PI);
+          if (pos.getY(i) > 0) {
+            pos.setY(i, b.height * arch * arch);
+          } else {
+            pos.setY(i, 0);
+          }
+        }
+        geom.computeVertexNormals();
+        const m = new THREE.Mesh(geom, bumpMat);
+        m.position.set(b.center.x, b.center.y, b.center.z);
+        m.rotation.y = b.rotationY;
+        m.castShadow = true;
+        m.receiveShadow = true;
+        this.group.add(m);
+      }
+    }
+
+    if (track.barriers) {
+      for (const bar of track.barriers) {
+        const m = new THREE.Mesh(
+          new THREE.BoxGeometry(bar.halfX * 2, bar.halfY * 2, bar.halfZ * 2),
+          new THREE.MeshStandardMaterial({
+            color: bar.color ?? '#ef4444',
+            roughness: 0.35,
+          })
+        );
+        m.position.set(bar.center.x, bar.center.y, bar.center.z);
+        m.rotation.y = bar.rotationY;
+        m.castShadow = true;
+        m.receiveShadow = true;
+        this.group.add(m);
+      }
+    }
+
+    if (track.movingPlatforms) {
+      for (const mp of track.movingPlatforms) {
+        const platGroup = new THREE.Group();
+        const deck = new THREE.Mesh(
+          new THREE.BoxGeometry(mp.halfX * 2, 0.7, mp.halfZ * 2),
+          new THREE.MeshStandardMaterial({ color: mp.color ?? '#f59e0b', roughness: 0.45 })
+        );
+        deck.position.y = -0.35;
+        deck.receiveShadow = true;
+        const rim = new THREE.Mesh(
+          new THREE.BoxGeometry(mp.halfX * 2 + 0.3, 0.2, mp.halfZ * 2 + 0.3),
+          new THREE.MeshStandardMaterial({ color: '#fef08a', roughness: 0.35 })
+        );
+        rim.position.y = -0.05;
+        platGroup.add(deck, rim);
+        platGroup.position.set(mp.center.x, mp.center.y, mp.center.z);
+        this.group.add(platGroup);
+        this.animatedMovingPlatforms.push({
+          mesh: platGroup,
+          base: { ...mp.center },
+          axis: mp.axis,
+          amplitude: mp.amplitude,
+          speed: mp.speed,
+          phaseOffset: mp.phaseOffset ?? 0,
+        });
+      }
+    }
+
+    if (track.tunnels) {
+      for (const tun of track.tunnels) {
+        const archCount = Math.max(4, Math.round(tun.length / 8));
+        const tunGroup = new THREE.Group();
+        tunGroup.position.set(tun.center.x, tun.center.y, tun.center.z);
+        tunGroup.rotation.y = tun.rotationY;
+        const col = tun.color ?? '#22d3ee';
+        for (let i = 0; i < archCount; i++) {
+          const z = -tun.length * 0.5 + (i / (archCount - 1)) * tun.length;
+          const arch = new THREE.Mesh(
+            new THREE.TorusGeometry(tun.radius, 0.35, 10, 26, Math.PI),
+            new THREE.MeshBasicMaterial({ color: col })
+          );
+          arch.position.set(0, 0, z);
+          tunGroup.add(arch);
+        }
+        this.group.add(tunGroup);
+      }
+    }
+
+    if (track.bounceZones) {
+      for (const bz of track.bounceZones) {
+        const pad = new THREE.Mesh(
+          new THREE.CylinderGeometry(bz.radius, bz.radius * 1.05, 0.25, 24),
+          new THREE.MeshStandardMaterial({ color: '#ec4899', emissive: '#db2777', emissiveIntensity: 0.35, roughness: 0.25 })
+        );
+        pad.position.set(bz.center.x, bz.center.y + 0.08, bz.center.z);
+        this.group.add(pad);
+      }
+    }
+
+    if (track.lowGravZones) {
+      for (const lg of track.lowGravZones) {
+        const dome = new THREE.Mesh(
+          new THREE.SphereGeometry(lg.radius, 20, 14, 0, Math.PI * 2, 0, Math.PI / 2),
+          new THREE.MeshBasicMaterial({ color: '#818cf8', transparent: true, opacity: 0.16, wireframe: true })
+        );
+        dome.position.set(lg.center.x, lg.center.y, lg.center.z);
+        this.group.add(dome);
+      }
+    }
+
+    if (track.conveyorZones) {
+      const chevTex = getChevronTexture('#0284c7', '#bae6fd');
+      chevTex.repeat.set(1, 3);
+      for (const cz of track.conveyorZones) {
+        const belt = new THREE.Mesh(
+          new THREE.PlaneGeometry(cz.halfX * 2, cz.halfZ * 2),
+          new THREE.MeshBasicMaterial({ map: chevTex })
+        );
+        belt.rotation.order = 'YXZ';
+        belt.rotation.y = cz.rotationY ?? 0;
+        belt.rotation.x = -Math.PI / 2;
+        belt.position.set(cz.center.x, cz.center.y + 0.05, cz.center.z);
+        this.group.add(belt);
+      }
+    }
+  }
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
 }

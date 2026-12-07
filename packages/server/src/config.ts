@@ -52,6 +52,17 @@ function parseCorsOrigin(raw: string): string | string[] {
   return parts.length <= 1 ? parts[0] ?? '*' : parts;
 }
 
+function resolveClientDistDir(): string {
+  if (process.env.CLIENT_DIST_DIR) {
+    return path.resolve(process.env.CLIENT_DIST_DIR);
+  }
+  const candidates = [
+    path.resolve(process.cwd(), '../client/dist'),
+    path.resolve(process.cwd(), 'packages/client/dist'),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) ?? candidates[0];
+}
+
 export function loadConfig(): ServerConfig {
   loadEnvFileIfPresent();
   const isProd = process.env.NODE_ENV === 'production';
@@ -64,8 +75,6 @@ export function loadConfig(): ServerConfig {
     basePath,
     dataDir: path.resolve(process.env.DATA_DIR ?? './data'),
     adminToken: process.env.ADMIN_TOKEN ?? 'minirun-dev-admin',
-    clientDistDir: path.resolve(
-      process.env.CLIENT_DIST_DIR ?? path.resolve(process.cwd(), '../client/dist')
-    ),
+    clientDistDir: resolveClientDistDir(),
   };
 }

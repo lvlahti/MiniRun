@@ -1,23 +1,32 @@
 import './styles/main.css';
 import {
+  GADGET_REGISTRY,
+  GadgetCategory,
+  GadgetId,
   MatchResultData,
   RoomFullState,
   RoundResultData,
+  TRAP_REGISTRY,
   TrapId,
+  TrapTier,
   VehicleCustomization,
   createDefaultCustomization,
   getMapById,
 } from '@rouzrun/shared';
 import { AudioManager } from './audio/AudioManager.js';
-import { GameEngine } from './engine/GameEngine.js';
+import { BuildToolKind, GameEngine } from './engine/GameEngine.js';
 import { InputManager } from './input/InputManager.js';
 import { NetworkClient } from './network/NetworkClient.js';
-import { renderBuilderUI, updateBuilderBanner } from './ui/BuilderUI.js';
+import { BuilderTab, renderBuilderUI, updateBuilderBanner } from './ui/BuilderUI.js';
+import { renderDraftUI } from './ui/DraftUI.js';
 import { renderGarageUI } from './ui/GarageUI.js';
 import { HudUIController } from './ui/HudUI.js';
+import { ItemPreviewModal } from './ui/ItemPreviewModal.js';
 import { renderLobbyUI } from './ui/LobbyUI.js';
 import { renderMainMenu } from './ui/MainMenuUI.js';
 import { MapEditorController } from './ui/MapEditorUI.js';
+import { MapSelectorModal } from './ui/MapSelectorModal.js';
+import { PhysicsDebugUI } from './ui/PhysicsDebugUI.js';
 import {
   openCreateRoomModal,
   openHowToPlayModal,
@@ -65,8 +74,20 @@ class RouzRunApp {
 
   private engine: GameEngine;
   private hud: HudUIController;
+  private debugUI: PhysicsDebugUI;
+  private previewModal = new ItemPreviewModal(this.audio);
+  private mapSelectorModal = new MapSelectorModal(this.audio);
+
   private room: RoomFullState | null = null;
   private selectedTrap: TrapId = 'rotating_hammer';
+  private selectedGadget: GadgetId = 'mini_ramp';
+  private builderTab: BuilderTab = 'traps';
+  private builderTool: BuildToolKind = 'trap';
+  private trapTierFilter: 'all' | TrapTier = 'all';
+  private gadgetCatFilter: 'all' | GadgetCategory = 'all';
+  private builderSearch = '';
+  private draftTickTimer: ReturnType<typeof setInterval> | null = null;
+  private buildTickTimer: ReturnType<typeof setInterval> | null = null;
   private screen: 'menu' | 'garage' | 'editor' | 'room' | 'practice' = 'menu';
 
   constructor() {
@@ -81,12 +102,54 @@ class RouzRunApp {
         const mode = this.engine.camCtrl.cycleRaceCamera();
         showToast(`Camera: ${mode}`, 'info');
       },
+      onSkipFall: () => this.engine.skipFallCinematic(),
+      onSpectatorMode: (mode) => this.engine.setSpectatorMode(mode),
+      onSpectatorTargetDelta: (dir) => this.engine.cycleSpectatorTarget(dir),
       onBuildPractice: () => this.openPracticeBuilder(),
+      onPracticeResetCar: () => {
+        this.engine.resetPracticeVehicle(this.customization);
+        showToast('Car reset to start line!', 'info');
+      },
+      onPracticeChangeMap: () => {
+        this.mapSelectorModal.open(this.engine.currentTrack.id, (mapId) => {
+          this.startSoloPractice(getMapById(mapId));
+        });
+      },
+      onPracticeMaxSpeed: (kmh) => {
+        this.engine.practiceSettings.maxSpeedKmh = kmh;
+        this.engine.practiceSettings.maxBoostedSpeedKmh = Math.round(kmh * 1.38);
+        showToast(`Sandbox Max Speed: ${kmh} km/h`, 'info');
+      },
+      onPracticeClearAll: () => {
+        this.engine.clearPracticeAll();
+        showToast('Cleared all Sandbox traps & gadgets.', 'info');
+      },
+    });
+
+    this.debugUI = new PhysicsDebugUI({
+      getVisualFlags: () => this.engine.debugRenderer.flags,
+      onToggleVisualizer: (k, enabled) => {
+        this.engine.debugRenderer.flags[k] = enabled;
+      },
+      getPhysicsOverrides: () => this.engine.getPhysicsOverrides(),
+      onChangePhysicsParam: (k, val) => this.engine.setPhysicsOverride(k, val),
+      onResetPhysics: () => this.engine.resetPhysicsOverrides(),
+      onLoadTestArena: () => {
+        this.startSoloPractice(getMapById('dev_test_arena'));
+        showToast('Loaded Dev Proving Grounds!', 'info');
+      },
     });
 
     this.wireInputCallbacks();
     this.wireEngineCallbacks();
     this.wireNetworkEvents();
+
+    // Local Space/Enter skips active cinematic fall cleanly
+    window.addEventListener('keydown', (e) => {
+      if (this.engine.camCtrl.fallCinematicActive && (e.code === 'Space' || e.code === 'Enter')) {
+        this.engine.skipFallCinematic();
+      }
+    });
 
     this.showMainMenu();
 
@@ -126,11 +189,31 @@ class RouzRunApp {
     this.input.onBuildRedo = () => {
       if (this.screen === 'room') this.net.redoBuild();
     };
+    this.input.onDebugToggle = () => {
+      const open = this.debugUI.toggle();
+      this.engine.debugRenderer.setVisible(open);
+    };
   }
 
   private wireEngineCallbacks(): void {
+    this.engine.onDebugTick = (snap) => {
+      this.debugUI.update(snap);
+    };
     this.engine.onBuildValidityChange = (valid, reason) => {
-      updateBuilderBanner(this.uiLayer, valid, reason);
+      if (this.engine.buildTool !== 'eraser') {
+        updateBuilderBanner(this.uiLayer, valid, reason);
+      }
+    };
+    this.engine.onEraserHoverChange = (target) => {
+      if (this.engine.buildTool === 'eraser') {
+        const msg = target
+          ? `🧹 Erase ${target.kind === 'trap' ? 'Trap' : 'Gadget'}: ${target.name} (by ${target.ownerName}) — Click to remove!`
+          : '🧹 Hover over any placed Trap or Gadget to erase it';
+        updateBuilderBanner(this.uiLayer, Boolean(target), msg);
+      }
+    };
+    this.engine.onCameraZoomChange = (scale) => {
+      showToast(`Camera Zoom: ${scale.toFixed(2)}x`, 'info');
     };
 
     this.engine.onPracticeFinish = (timeMs) => {
@@ -139,7 +222,11 @@ class RouzRunApp {
 
     this.engine.onHudTick = (st) => {
       if (this.screen !== 'room' && this.screen !== 'practice') return;
-      if (this.engine.mode !== 'racing' && this.engine.mode !== 'countdown' && this.engine.mode !== 'practice_race') {
+      if (
+        this.engine.mode !== 'racing' &&
+        this.engine.mode !== 'countdown' &&
+        this.engine.mode !== 'practice_race'
+      ) {
         return;
       }
       const me = this.room?.players.find((p) => p.id === this.net.playerId);
@@ -153,6 +240,11 @@ class RouzRunApp {
         track: this.engine.currentTrack,
         localScore: me?.totalScore ?? 0,
         isPractice: this.screen === 'practice',
+        isSpectating: st.isSpectating,
+        spectatorMode: st.spectatorMode,
+        spectatingTargetName: st.spectatingTargetName,
+        fallCinematicActive: st.fallCinematicActive,
+        maxSpeedKmh: st.maxSpeedKmh,
       });
     };
   }
@@ -166,7 +258,11 @@ class RouzRunApp {
 
     sock.on('room:state', (state) => {
       this.room = state;
-      this.syncViewToRoomState();
+      if (state.phase === 'building') {
+        this.renderRoomBuilder();
+      } else {
+        this.syncViewToRoomState();
+      }
     });
 
     sock.on('room:playerJoined', (p) => {
@@ -176,7 +272,7 @@ class RouzRunApp {
       }
       if (this.room.phase === 'lobby') {
         this.engine.enterLobbyScene(this.room);
-        renderLobbyUI(this.uiLayer, this.room, this.net, this.audio, () => this.exitToMenu());
+        this.renderLobby();
       }
     });
 
@@ -185,7 +281,7 @@ class RouzRunApp {
       this.room.players = this.room.players.filter((x) => x.id !== pid);
       if (this.room.phase === 'lobby') {
         this.engine.enterLobbyScene(this.room);
-        renderLobbyUI(this.uiLayer, this.room, this.net, this.audio, () => this.exitToMenu());
+        this.renderLobby();
       }
     });
 
@@ -202,7 +298,18 @@ class RouzRunApp {
       this.room.phaseTimeLeftSec = payload.phaseTimeLeftSec;
       this.room.players = payload.players;
       this.room.traps = payload.traps;
+      this.room.gadgets = payload.gadgets ?? [];
+      this.room.draftState = payload.draftState ?? null;
       this.syncViewToRoomState();
+    });
+
+    sock.on('draft:updated', (draftState) => {
+      if (!this.room) return;
+      this.room.draftState = draftState;
+      this.room.phaseTimeLeftSec = Math.ceil(draftState.waveTimeLeftSec);
+      if (this.room.phase === 'drafting') {
+        this.renderRoomDraft();
+      }
     });
 
     sock.on('build:trapAdded', (trap) => {
@@ -215,6 +322,24 @@ class RouzRunApp {
       if (!this.room) return;
       this.room.traps = this.room.traps.filter((t) => t.id !== trapId);
       this.engine.removeTrapVisual(trapId);
+    });
+
+    sock.on('build:gadgetAdded', (gadget) => {
+      if (!this.room) return;
+      if (!this.room.gadgets) this.room.gadgets = [];
+      this.room.gadgets.push(gadget);
+      this.engine.addGadgetVisual(gadget, this.room.phase === 'building');
+    });
+
+    sock.on('build:gadgetRemoved', (gadgetId) => {
+      if (!this.room) return;
+      this.room.gadgets = (this.room.gadgets ?? []).filter((g) => g.id !== gadgetId);
+      this.engine.removeGadgetVisual(gadgetId);
+    });
+
+    sock.on('build:itemErased', (ev) => {
+      this.audio.playEraserPop();
+      showToast(`🧹 ${ev.eraserOwnerName} erased ${ev.ownerName}'s ${ev.targetName}!`, 'info');
     });
 
     sock.on('build:creditsUpdated', ({ playerId, credits }) => {
@@ -243,7 +368,7 @@ class RouzRunApp {
     });
 
     sock.on('race:trapEvent', (ev) => {
-      this.audio.playTrapHit(ev.hitWord);
+      this.audio.playTrapHit(ev.hitWord, ev.position);
       this.engine.particles.emit(ev.position, '#fbbf24', 10, 9, 0.85, 0.6);
       this.engine.triggerPowerUpToast(ev.hitWord, ev.position);
       this.hud.pushFeed(`💥 ${ev.victimName} hit ${ev.ownerName}'s trap!`);
@@ -252,9 +377,27 @@ class RouzRunApp {
       }
     });
 
+    sock.on('race:gadgetEvent', (ev) => {
+      this.audio.playGadgetBoost();
+      this.engine.particles.emit(ev.position, '#38bdf8', 8, 7, 0.7, 0.5);
+      this.engine.triggerPowerUpToast(ev.word, ev.position);
+    });
+
+    sock.on('race:deathEvent', (ev) => {
+      this.hud.pushDeathEvent(ev);
+      if (ev.victimId === this.net.playerId) {
+        if (ev.eliminated) {
+          showToast(`💀 Out of respawns! Watching as Spectator.`, 'error');
+        } else {
+          showToast(ev.message, 'info');
+        }
+      }
+    });
+
     sock.on('race:horn', (payload) => {
       if (payload.playerId !== this.net.playerId) {
-        this.audio.playHorn(payload.hornId as VehicleCustomization['hornId']);
+        const pos = this.engine.getVehiclePosition(payload.playerId);
+        this.audio.playHorn(payload.hornId as VehicleCustomization['hornId'], pos);
       }
     });
 
@@ -273,7 +416,7 @@ class RouzRunApp {
       if (!this.room) return;
       this.room.chat.push(msg);
       if (this.room.phase === 'lobby') {
-        renderLobbyUI(this.uiLayer, this.room, this.net, this.audio, () => this.exitToMenu());
+        this.renderLobby();
       }
     });
 
@@ -282,20 +425,56 @@ class RouzRunApp {
     });
   }
 
+  private renderLobby(): void {
+    if (!this.room) return;
+    renderLobbyUI(
+      this.uiLayer,
+      this.room,
+      this.net,
+      this.audio,
+      () => this.exitToMenu(),
+      (curMapId, onSelect) => this.mapSelectorModal.open(curMapId, onSelect)
+    );
+  }
+
+  private clearPhaseTickTimers(): void {
+    if (this.draftTickTimer) {
+      clearInterval(this.draftTickTimer);
+      this.draftTickTimer = null;
+    }
+    if (this.buildTickTimer) {
+      clearInterval(this.buildTickTimer);
+      this.buildTickTimer = null;
+    }
+  }
+
   private syncViewToRoomState(): void {
     if (!this.room) return;
     this.screen = 'room';
+    this.clearPhaseTickTimers();
 
     if (this.room.phase === 'lobby') {
       this.engine.enterLobbyScene(this.room);
-      renderLobbyUI(this.uiLayer, this.room, this.net, this.audio, () => this.exitToMenu());
+      this.renderLobby();
+    } else if (this.room.phase === 'drafting') {
+      this.engine.enterDraftPhase(this.room);
+      this.renderRoomDraft();
+      this.draftTickTimer = setInterval(() => {
+        if (!this.room || this.room.phase !== 'drafting' || !this.room.draftState) {
+          this.clearPhaseTickTimers();
+          return;
+        }
+        this.room.draftState.waveTimeLeftSec = Math.max(0, this.room.draftState.waveTimeLeftSec - 1);
+        const el = this.uiLayer.querySelector('#draft-timer');
+        if (el) el.textContent = `⏱ ${Math.ceil(this.room.draftState.waveTimeLeftSec)}s`;
+      }, 1000);
     } else if (this.room.phase === 'building') {
+      this.syncDefaultToolToDraftHand();
       this.engine.enterBuildingPhase(this.room, false);
       this.renderRoomBuilder();
-      // Countdown timer UI sync
-      const timerTick = setInterval(() => {
+      this.buildTickTimer = setInterval(() => {
         if (!this.room || this.room.phase !== 'building') {
-          clearInterval(timerTick);
+          this.clearPhaseTickTimers();
           return;
         }
         this.room.phaseTimeLeftSec = Math.max(0, this.room.phaseTimeLeftSec - 1);
@@ -311,10 +490,49 @@ class RouzRunApp {
         totalRounds: this.room.totalRounds,
         totalCheckpoints: this.room.track.checkpoints.length,
         isPractice: false,
-        isSpectator: Boolean(me?.isSpectator),
+        isSpectator: Boolean(me?.isSpectator || me?.eliminated),
+        maxSpeedKmh: this.room.settings.maxSpeedKmh,
         ownedTriggerTraps: ownedTriggers,
       });
     }
+  }
+
+  private syncDefaultToolToDraftHand(): void {
+    if (!this.room || this.room.settings.gameMode !== 'party_draft') return;
+    const me = this.room.players.find((p) => p.id === this.net.playerId);
+    const first = me?.draftInventory?.[0];
+    if (!first) return;
+    if (first.kind === 'eraser') {
+      this.builderTool = 'eraser';
+      this.engine.setBuildTool('eraser');
+    } else if (first.kind === 'gadget') {
+      this.selectedGadget = first.itemId as GadgetId;
+      this.builderTool = 'gadget';
+      this.engine.setGhostGadget(this.selectedGadget);
+    } else {
+      this.selectedTrap = first.itemId as TrapId;
+      this.builderTool = 'trap';
+      this.engine.setGhostTrap(this.selectedTrap);
+    }
+  }
+
+  private renderRoomDraft(): void {
+    if (!this.room || !this.room.draftState) return;
+    renderDraftUI(
+      this.uiLayer,
+      this.room.draftState,
+      this.room.players,
+      this.net.playerId,
+      this.audio,
+      {
+        onClaimCard: async (idx) => {
+          const res = await this.net.claimDraftCard(idx);
+          if (!res.ok && res.reason) showToast(res.reason, 'error');
+        },
+        onPreviewTrap: (id) => this.previewModal.openTrap(id),
+        onPreviewGadget: (id) => this.previewModal.openGadget(id),
+      }
+    );
   }
 
   private renderRoomBuilder(): void {
@@ -328,17 +546,64 @@ class RouzRunApp {
         timeLeftSec: this.room.phaseTimeLeftSec,
         credits: me?.roundCredits ?? 0,
         unlimitedBudget: this.room.settings.unlimitedBudget,
+        gameMode: this.room.settings.gameMode,
+        activeTab: this.builderTab,
+        activeTool: this.builderTool,
+        trapTierFilter: this.trapTierFilter,
+        gadgetCategoryFilter: this.gadgetCatFilter,
+        searchQuery: this.builderSearch,
         selectedTrap: this.selectedTrap,
+        selectedGadget: this.selectedGadget,
         enabledTraps: this.room.settings.enabledTraps,
+        enabledGadgets: this.room.settings.enabledGadgets,
+        draftInventory: me?.draftInventory ?? [],
         ready: Boolean(me?.ready),
         isPractice: false,
+        practiceMaxSpeedKmh: this.room.settings.maxSpeedKmh,
         validityOk: false,
       },
       this.audio,
       {
+        onSelectTab: (tab) => {
+          this.builderTab = tab;
+          if (tab === 'eraser') {
+            this.builderTool = 'eraser';
+            this.engine.setBuildTool('eraser');
+          } else if (tab === 'gadgets') {
+            this.builderTool = 'gadget';
+            this.engine.setGhostGadget(this.selectedGadget);
+          } else if (tab === 'traps') {
+            this.builderTool = 'trap';
+            this.engine.setGhostTrap(this.selectedTrap);
+          }
+          this.renderRoomBuilder();
+        },
         onSelectTrap: (id) => {
           this.selectedTrap = id;
+          this.builderTool = 'trap';
           this.engine.setGhostTrap(id);
+          this.renderRoomBuilder();
+        },
+        onSelectGadget: (id) => {
+          this.selectedGadget = id;
+          this.builderTool = 'gadget';
+          this.engine.setGhostGadget(id);
+          this.renderRoomBuilder();
+        },
+        onSelectEraser: () => {
+          this.builderTool = 'eraser';
+          this.engine.setBuildTool('eraser');
+          this.renderRoomBuilder();
+        },
+        onDiscardDraftItem: (uid) => {
+          this.net.discardDraftItem(uid);
+        },
+        onPreviewTrap: (id) => this.previewModal.openTrap(id),
+        onPreviewGadget: (id) => this.previewModal.openGadget(id),
+        onFilterChange: (patch) => {
+          if (patch.trapTierFilter !== undefined) this.trapTierFilter = patch.trapTierFilter;
+          if (patch.gadgetCategoryFilter !== undefined) this.gadgetCatFilter = patch.gadgetCategoryFilter;
+          if (patch.searchQuery !== undefined) this.builderSearch = patch.searchQuery;
           this.renderRoomBuilder();
         },
         onRotate: (dir) => this.engine.rotateGhost(dir),
@@ -352,6 +617,7 @@ class RouzRunApp {
 
   private showMainMenu(): void {
     this.screen = 'menu';
+    this.clearPhaseTickTimers();
     this.engine.enterMenuShowcase(this.customization);
     renderMainMenu(
       this.uiLayer,
@@ -382,6 +648,7 @@ class RouzRunApp {
         onCreateRoom: () => {
           openCreateRoomModal({
             playerName: this.playerName,
+            audio: this.audio,
             onCreate: async (opts) => {
               this.audio.startMusic();
               const res = await this.net.createRoom({
@@ -390,13 +657,7 @@ class RouzRunApp {
                 password: opts.password || undefined,
                 isPublic: opts.isPublic,
                 customization: this.customization,
-                settings: {
-                  mapId: opts.mapId,
-                  rounds: opts.rounds,
-                  maxPlayers: opts.maxPlayers,
-                  preset: opts.preset,
-                  aiOpponents: opts.aiOpponents,
-                },
+                settings: opts.settings,
               });
               if (!res.ok || !res.room) {
                 showToast(res.error ?? 'Failed to create room', 'error');
@@ -475,8 +736,8 @@ class RouzRunApp {
 
   private startSoloPractice(track = getMapById('sky_islands')): void {
     this.screen = 'practice';
-    this.engine.practiceTraps = [];
-    this.engine.practiceCredits = 200;
+    this.engine.clearPracticeAll();
+    this.engine.practiceCredits = 999;
     this.engine.startPracticeRace(track, this.customization);
     this.hud.mount({
       round: 1,
@@ -484,6 +745,7 @@ class RouzRunApp {
       totalCheckpoints: track.checkpoints.length,
       isPractice: true,
       isSpectator: false,
+      maxSpeedKmh: this.engine.practiceSettings.maxSpeedKmh,
       ownedTriggerTraps: [],
     });
   }
@@ -491,22 +753,28 @@ class RouzRunApp {
   private openPracticeBuilder(): void {
     const fakeRoom: RoomFullState = {
       roomId: 'practice',
-      code: 'SOLO',
-      name: 'Practice',
+      code: 'SANDBOX',
+      name: 'Unlimited Sandbox',
       hostId: 'local',
       phase: 'building',
       round: 1,
       totalRounds: 1,
       phaseTimeLeftSec: 999,
-      settings: { ...this.engine.practiceSettings, unlimitedBudget: true },
+      settings: { ...this.engine.practiceSettings, unlimitedBudget: true, gameMode: 'free_build' },
       track: this.engine.currentTrack,
       players: [],
       traps: this.engine.practiceTraps,
+      gadgets: this.engine.practiceGadgets,
+      draftState: null,
       undoStackCount: 0,
       redoStackCount: 0,
       chat: [],
     };
     this.engine.enterBuildingPhase(fakeRoom, true);
+    if (this.builderTool === 'gadget') this.engine.setGhostGadget(this.selectedGadget);
+    else if (this.builderTool === 'eraser') this.engine.setBuildTool('eraser');
+    else this.engine.setGhostTrap(this.selectedTrap);
+
     const drawPracticeBuild = () => {
       renderBuilderUI(
         this.uiLayer,
@@ -516,23 +784,92 @@ class RouzRunApp {
           timeLeftSec: 0,
           credits: this.engine.practiceCredits,
           unlimitedBudget: true,
+          gameMode: 'free_build',
+          activeTab: this.builderTab,
+          activeTool: this.builderTool,
+          trapTierFilter: this.trapTierFilter,
+          gadgetCategoryFilter: this.gadgetCatFilter,
+          searchQuery: this.builderSearch,
           selectedTrap: this.selectedTrap,
+          selectedGadget: this.selectedGadget,
           enabledTraps: this.engine.practiceSettings.enabledTraps,
+          enabledGadgets: this.engine.practiceSettings.enabledGadgets,
+          draftInventory: [],
           ready: false,
           isPractice: true,
+          practiceMaxSpeedKmh: this.engine.practiceSettings.maxSpeedKmh,
           validityOk: false,
         },
         this.audio,
         {
+          onSelectTab: (tab) => {
+            this.builderTab = tab;
+            if (tab === 'eraser') {
+              this.builderTool = 'eraser';
+              this.engine.setBuildTool('eraser');
+            } else if (tab === 'gadgets') {
+              this.builderTool = 'gadget';
+              this.engine.setGhostGadget(this.selectedGadget);
+            } else {
+              this.builderTool = 'trap';
+              this.engine.setGhostTrap(this.selectedTrap);
+            }
+            drawPracticeBuild();
+          },
           onSelectTrap: (id) => {
             this.selectedTrap = id;
+            this.builderTool = 'trap';
             this.engine.setGhostTrap(id);
+            drawPracticeBuild();
+          },
+          onSelectGadget: (id) => {
+            this.selectedGadget = id;
+            this.builderTool = 'gadget';
+            this.engine.setGhostGadget(id);
+            drawPracticeBuild();
+          },
+          onSelectEraser: () => {
+            this.builderTool = 'eraser';
+            this.engine.setBuildTool('eraser');
+            drawPracticeBuild();
+          },
+          onDiscardDraftItem: () => {},
+          onPreviewTrap: (id) => this.previewModal.openTrap(id),
+          onPreviewGadget: (id) => this.previewModal.openGadget(id),
+          onFilterChange: (patch) => {
+            if (patch.trapTierFilter !== undefined) this.trapTierFilter = patch.trapTierFilter;
+            if (patch.gadgetCategoryFilter !== undefined) this.gadgetCatFilter = patch.gadgetCategoryFilter;
+            if (patch.searchQuery !== undefined) this.builderSearch = patch.searchQuery;
             drawPracticeBuild();
           },
           onRotate: (dir) => this.engine.rotateGhost(dir),
           onUndo: () => {},
           onRedo: () => {},
           onDeleteSelected: () => this.engine.deleteSelectedTrap(),
+          onSandboxChangeMap: () => {
+            this.mapSelectorModal.open(this.engine.currentTrack.id, (mapId) => {
+              this.startSoloPractice(getMapById(mapId));
+              this.openPracticeBuilder();
+            });
+          },
+          onSandboxMaxSpeed: (kmh) => {
+            this.engine.practiceSettings.maxSpeedKmh = kmh;
+            this.engine.practiceSettings.maxBoostedSpeedKmh = Math.round(kmh * 1.38);
+            drawPracticeBuild();
+          },
+          onSandboxClearTraps: () => {
+            this.engine.clearPracticeTraps();
+            showToast('Cleared Sandbox traps', 'info');
+          },
+          onSandboxClearGadgets: () => {
+            this.engine.clearPracticeGadgets();
+            showToast('Cleared Sandbox gadgets', 'info');
+          },
+          onSandboxClearAll: () => {
+            this.engine.clearPracticeAll();
+            showToast('Cleared all traps & gadgets', 'info');
+          },
+          onExitPractice: () => this.exitToMenu(),
           onReadyToggle: () => {
             this.engine.startPracticeRace(this.engine.currentTrack, this.customization);
             this.hud.mount({
@@ -541,6 +878,7 @@ class RouzRunApp {
               totalCheckpoints: this.engine.currentTrack.checkpoints.length,
               isPractice: true,
               isSpectator: false,
+              maxSpeedKmh: this.engine.practiceSettings.maxSpeedKmh,
               ownedTriggerTraps: [],
             });
           },
@@ -548,9 +886,12 @@ class RouzRunApp {
       );
     };
     drawPracticeBuild();
+    void TRAP_REGISTRY;
+    void GADGET_REGISTRY;
   }
 
   private exitToMenu(): void {
+    this.clearPhaseTickTimers();
     if (this.room) {
       this.net.leaveRoom();
       this.room = null;

@@ -1,7 +1,12 @@
 import { io, Socket } from 'socket.io-client';
 import {
   ClientToServerEvents,
+  DraftState,
+  EraseItemPayload,
+  EraseItemResponse,
   InputFrame,
+  PlaceGadgetPayload,
+  PlaceGadgetResponse,
   PlaceTrapPayload,
   PlaceTrapResponse,
   RoomFullState,
@@ -114,15 +119,45 @@ export class NetworkClient {
     this.playerId = null;
   }
 
+  claimDraftCard(cardIndex: number): Promise<{ ok: boolean; reason?: string; draftState?: DraftState }> {
+    return new Promise((resolve) => {
+      this.socket.emit('draft:claimCard', cardIndex, (res) => resolve(res));
+    });
+  }
+
   placeTrap(payload: PlaceTrapPayload): Promise<PlaceTrapResponse> {
     return new Promise((resolve) => {
       this.socket.emit('build:placeTrap', payload, resolve);
     });
   }
 
+  placeGadget(payload: PlaceGadgetPayload): Promise<PlaceGadgetResponse> {
+    return new Promise((resolve) => {
+      this.socket.emit('build:placeGadget', payload, resolve);
+    });
+  }
+
   removeTrap(trapId: string): Promise<{ ok: boolean; error?: string; remainingCredits?: number }> {
     return new Promise((resolve) => {
       this.socket.emit('build:removeTrap', trapId, resolve);
+    });
+  }
+
+  removeGadget(gadgetId: string): Promise<{ ok: boolean; error?: string; remainingCredits?: number }> {
+    return new Promise((resolve) => {
+      this.socket.emit('build:removeGadget', gadgetId, resolve);
+    });
+  }
+
+  eraseItem(payload: EraseItemPayload): Promise<EraseItemResponse> {
+    return new Promise((resolve) => {
+      this.socket.emit('build:eraseItem', payload, resolve);
+    });
+  }
+
+  discardDraftItem(uid: string): Promise<{ ok: boolean }> {
+    return new Promise((resolve) => {
+      this.socket.emit('build:discardDraftItem', uid, (res) => resolve(res));
     });
   }
 

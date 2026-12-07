@@ -90,9 +90,95 @@ export interface TrackDecoration {
     | 'gear'
     | 'crystal'
     | 'arch'
-    | 'tree';
+    | 'tree'
+    | 'house'
+    | 'pirate_ship'
+    | 'palm'
+    | 'cabin'
+    | 'pine'
+    | 'skyscraper'
+    | 'neon_arch'
+    | 'toy_block'
+    | 'book_stack'
+    | 'pencil'
+    | 'planet'
+    | 'asteroid';
   position: Vec3;
   scale: number;
+  rotationY: number;
+  color?: string;
+}
+
+export interface TrackSurfaceZone {
+  id: string;
+  surface: 'asphalt' | 'ice' | 'oil' | 'grass' | 'sand' | 'metal' | 'slime';
+  center: Vec3;
+  halfX: number;
+  halfZ: number;
+  rotationY?: number;
+  label?: string;
+}
+
+export interface TrackMovingPlatform {
+  id: string;
+  center: Vec3;
+  halfX: number;
+  halfZ: number;
+  axis: 'x' | 'y' | 'z';
+  amplitude: number;
+  speed: number;
+  phaseOffset?: number;
+  color?: string;
+}
+
+export interface TrackTunnel {
+  id: string;
+  center: Vec3;
+  length: number;
+  radius: number;
+  rotationY: number;
+  color?: string;
+}
+
+export interface TrackBounceZone {
+  id: string;
+  center: Vec3;
+  radius: number;
+  impulseY: number;
+}
+
+export interface TrackLowGravZone {
+  id: string;
+  center: Vec3;
+  radius: number;
+}
+
+export interface TrackConveyorZone {
+  id: string;
+  center: Vec3;
+  halfX: number;
+  halfZ: number;
+  rotationY: number;
+  dirX: number;
+  dirZ: number;
+  force: number;
+}
+
+export interface TrackSpeedBump {
+  id: string;
+  center: Vec3;
+  width: number;
+  length: number;
+  height: number;
+  rotationY: number;
+}
+
+export interface TrackBarrier {
+  id: string;
+  center: Vec3;
+  halfX: number;
+  halfY: number;
+  halfZ: number;
   rotationY: number;
   color?: string;
 }
@@ -102,14 +188,27 @@ export interface TrackDefinition {
   name: string;
   description: string;
   theme: MapTheme;
-  difficulty: 'Easy' | 'Medium' | 'Wild';
+  difficulty: 'Easy' | 'Medium' | 'Hard' | 'Wild';
+  sizeCategory?: 'small' | 'medium' | 'large';
+  routeLengthMeters?: number;
+  estimatedDurationSec?: number;
   fallLimitY: number;
+  isDevOnly?: boolean;
   ribbons?: TrackRibbon[];
   samples?: TrackSample[];
   segments: TrackSegment[];
   checkpoints: TrackCheckpoint[];
   powerUpSpawns: Vec3[];
   decorations: TrackDecoration[];
+  surfaceZones?: TrackSurfaceZone[];
+  speedBumps?: TrackSpeedBump[];
+  barriers?: TrackBarrier[];
+  movingPlatforms?: TrackMovingPlatform[];
+  tunnels?: TrackTunnel[];
+  bounceZones?: TrackBounceZone[];
+  lowGravZones?: TrackLowGravZone[];
+  conveyorZones?: TrackConveyorZone[];
+  spectatorCameras?: Array<{ position: Vec3; lookAt: Vec3; label: string }>;
 }
 
 export interface SurfaceHit {
@@ -126,4 +225,6 @@ export interface SurfaceHit {
   edgeMargin: number;
   /** Normalized progress along track 0..1 */
   progress: number;
+  /** Optional surface override from TrackSurfaceZone */
+  surfaceOverride?: 'asphalt' | 'ice' | 'oil' | 'grass' | 'sand' | 'metal' | 'slime';
 }

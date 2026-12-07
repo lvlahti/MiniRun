@@ -1,4 +1,4 @@
-import { BUILTIN_MAP_LIST, VEHICLE_CATALOG, VehicleCustomization } from '@rouzrun/shared';
+import { BUILTIN_MAP_LIST, DEV_MAPS, VEHICLE_CATALOG, VehicleCustomization } from '@rouzrun/shared';
 import { AudioManager } from '../audio/AudioManager.js';
 
 export interface MainMenuCallbacks {
@@ -26,6 +26,9 @@ export function renderMainMenu(
   cb: MainMenuCallbacks
 ): void {
   const model = VEHICLE_CATALOG[state.customization.modelId];
+  const practiceMaps = window.location.search.includes('debug=1')
+    ? [...BUILTIN_MAP_LIST, ...Object.values(DEV_MAPS)]
+    : BUILTIN_MAP_LIST;
 
   container.innerHTML = `
     <div class="menu-layout">
@@ -56,7 +59,7 @@ export function renderMainMenu(
           <div style="border-top:2px solid #334155;padding-top:10px;display:grid;gap:8px;">
             <div style="display:flex;gap:8px;">
               <select class="field-select" id="mm-practice-map">
-                ${BUILTIN_MAP_LIST.map((m) => `<option value="${m.id}">${m.name}</option>`).join('')}
+                ${practiceMaps.map((m) => `<option value="${m.id}">${m.name}</option>`).join('')}
               </select>
               <button class="btn btn-dark" id="mm-practice" style="white-space:nowrap;">🏎️ Solo Practice</button>
             </div>

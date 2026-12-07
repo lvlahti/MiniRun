@@ -13,8 +13,8 @@ describe('Trap Registry & Track Fairness System', () => {
   const sky = getMapById('sky_islands');
   const settings = createPresetSettings('casual', 'sky_islands');
 
-  it('defines all 20 unique traps with valid tiers and costs', () => {
-    expect(ALL_TRAP_IDS).toHaveLength(20);
+  it('defines all 40 unique traps with valid tiers and costs', () => {
+    expect(ALL_TRAP_IDS).toHaveLength(40);
     for (const id of ALL_TRAP_IDS) {
       const def = TRAP_REGISTRY[id];
       expect(def).toBeDefined();

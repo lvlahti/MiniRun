@@ -1,6 +1,8 @@
-import { BUILTIN_MAP_LIST, RoomFullState, RoomSettings } from '@rouzrun/shared';
+import { BUILTIN_MAP_LIST, RESPAWN_PRESETS, RoomFullState, RoomSettings, SPEED_PRESETS, getMapById } from '@rouzrun/shared';
 import { AudioManager } from '../audio/AudioManager.js';
 import { NetworkClient } from '../network/NetworkClient.js';
+import { renderMapThumbnailDataUrl } from './MapThumbnailRenderer.js';
+import { getAllPresetsWithBuiltins } from './RoomPresetsManager.js';
 import { showToast } from './Toast.js';
 
 export function renderLobbyUI(
@@ -8,10 +10,14 @@ export function renderLobbyUI(
   room: RoomFullState,
   net: NetworkClient,
   audio: AudioManager,
-  onLeave: () => void
+  onLeave: () => void,
+  onOpenMapSelector?: (currentMapId: string, onSelect: (mapId: string) => void) => void
 ): void {
   const me = room.players.find((p) => p.id === net.playerId);
   const isHost = room.hostId === net.playerId;
+  const curTrack = getMapById(room.track.id);
+  const thumbUrl = renderMapThumbnailDataUrl(curTrack, 240, 120);
+  const presets = getAllPresetsWithBuiltins();
 
   container.innerHTML = `
     <div class="lobby-overlay">
@@ -25,7 +31,7 @@ export function renderLobbyUI(
           Players (${room.players.length}/${room.settings.maxPlayers})
         </div>
 
-        <div style="display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;flex-direction:column;gap:6px;overflow-y:auto;max-height:46vh;">
           ${room.players
             .map(
               (p) => `
@@ -69,17 +75,33 @@ export function renderLobbyUI(
           <button class="btn btn-cyan btn-sm" id="lob-copy-code">Copy Code</button>
           <button class="btn btn-primary btn-sm" id="lob-copy-link">Copy Link</button>
         </div>
-        <div class="hud-pill" style="font-size:14px;">
-          Map: <b>${room.track.name}</b> • Mode: <b>${room.settings.gameMode}</b> • ${room.settings.rounds} Rounds
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
+          <span class="hud-pill" style="font-size:13px;">🗺 <b>${room.track.name}</b> (${(curTrack.sizeCategory ?? 'small').toUpperCase()} • ${curTrack.routeLengthMeters ?? 550}m)</span>
+          <span class="hud-pill" style="font-size:13px;">🎮 <b>${room.settings.gameMode.replace(/_/g, ' ').toUpperCase()}</b></span>
+          <span class="hud-pill" style="font-size:13px;">⚡ Max <b>${room.settings.maxSpeedKmh} km/h</b></span>
+          <span class="hud-pill" style="font-size:13px;">❤️ Respawns: <b>${room.settings.respawnsPerRound}</b>/rnd</span>
         </div>
       </div>
 
       <div class="cartoon-panel lobby-col">
-        <h4 style="margin:0;color:var(--accent-cyan);">Room Settings & Map Vote</h4>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:10px;background:rgba(15,23,42,0.55);padding:8px;border-radius:12px;">
+          <img src="${thumbUrl}" alt="${room.track.name}" style="width:96px;height:54px;border-radius:8px;object-fit:cover;"/>
+          <div style="flex:1;">
+            <div style="font-weight:900;color:var(--accent-yellow);font-size:14px;">${room.track.name}</div>
+            <div style="font-size:11px;color:var(--text-muted);">${curTrack.routeLengthMeters ?? 550}m • ${curTrack.difficulty}</div>
+            ${
+              isHost && onOpenMapSelector
+                ? `<button class="btn btn-cyan btn-xs" id="lob-pick-map" style="margin-top:4px;">🗺 Change Map (9)</button>`
+                : ''
+            }
+          </div>
+        </div>
+
+        <h4 style="margin:6px 0 2px;color:var(--accent-cyan);">Map Vote</h4>
+        <div style="display:flex;gap:4px;flex-wrap:wrap;max-height:74px;overflow-y:auto;">
           ${BUILTIN_MAP_LIST.map(
             (m) => `
-            <button class="btn btn-sm ${me?.mapVote === m.id ? 'btn-primary' : 'btn-dark'} lob-vote" data-map="${m.id}">
+            <button class="btn btn-xs ${me?.mapVote === m.id ? 'btn-primary' : 'btn-dark'} lob-vote" data-map="${m.id}">
               ${m.name}
             </button>
           `
@@ -89,35 +111,73 @@ export function renderLobbyUI(
         ${
           isHost
             ? `
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;font-size:12px;margin-top:4px;">
+            <label>Preset Loader
+              <select class="field-select" id="lob-preset-load" style="padding:5px;">
+                <option value="">Load Saved Preset...</option>
+                ${presets.map((pr) => `<option value="${pr.id}">${pr.name}</option>`).join('')}
+              </select>
+            </label>
             <label>Mode
-              <select class="field-select" id="lob-mode" style="padding:6px;">
+              <select class="field-select" id="lob-mode" style="padding:5px;">
+                <option value="party_draft" ${room.settings.gameMode === 'party_draft' ? 'selected' : ''}>Party Draft (3×3)</option>
+                <option value="free_build" ${room.settings.gameMode === 'free_build' ? 'selected' : ''}>Free Build</option>
                 <option value="trap_race" ${room.settings.gameMode === 'trap_race' ? 'selected' : ''}>Trap Race</option>
                 <option value="classic_race" ${room.settings.gameMode === 'classic_race' ? 'selected' : ''}>Classic Race</option>
                 <option value="extreme_deathrun" ${room.settings.gameMode === 'extreme_deathrun' ? 'selected' : ''}>Extreme Deathrun</option>
                 <option value="time_trial" ${room.settings.gameMode === 'time_trial' ? 'selected' : ''}>Time Trial</option>
               </select>
             </label>
-            <label>Rounds
-              <input class="field-input" id="lob-rounds" type="number" min="1" max="12" value="${room.settings.rounds}" style="padding:6px;"/>
+            <label>Max Speed (km/h)
+              <select class="field-select" id="lob-maxspd" style="padding:5px;">
+                ${[SPEED_PRESETS.slow, SPEED_PRESETS.normal, 100, SPEED_PRESETS.fast, SPEED_PRESETS.extreme]
+                  .concat(
+                    [50, 80, 100, 120, 160].includes(room.settings.maxSpeedKmh)
+                      ? []
+                      : [room.settings.maxSpeedKmh]
+                  )
+                  .map(
+                    (spd) => `<option value="${spd}" ${room.settings.maxSpeedKmh === spd ? 'selected' : ''}>${spd} km/h</option>`
+                  )
+                  .join('')}
+              </select>
             </label>
-            <label>Credits/Rnd
-              <input class="field-input" id="lob-budget" type="number" min="20" max="500" value="${room.settings.trapBudget}" style="padding:6px;"/>
+            <label>Respawns/Rnd
+              <select class="field-select" id="lob-respawns" style="padding:5px;">
+                ${[
+                  { l: 'Hardcore (0)', v: RESPAWN_PRESETS.hardcore },
+                  { l: 'Hard (1)', v: RESPAWN_PRESETS.hard },
+                  { l: 'Normal (3)', v: RESPAWN_PRESETS.normal },
+                  { l: 'Generous (5)', v: 5 },
+                  { l: 'Casual (10)', v: RESPAWN_PRESETS.casual },
+                ]
+                  .concat(
+                    [0, 1, 3, 5, 10].includes(room.settings.respawnsPerRound)
+                      ? []
+                      : [{ l: `Custom (${room.settings.respawnsPerRound})`, v: room.settings.respawnsPerRound }]
+                  )
+                  .map((o) => `<option value="${o.v}" ${room.settings.respawnsPerRound === o.v ? 'selected' : ''}>${o.l}</option>`)
+                  .join('')}
+              </select>
+            </label>
+            <label>Rounds
+              <input class="field-input" id="lob-rounds" type="number" min="1" max="12" value="${room.settings.rounds}" style="padding:5px;"/>
             </label>
             <label>AI Bots
-              <input class="field-input" id="lob-bots" type="number" min="0" max="6" value="${room.settings.aiOpponents}" style="padding:6px;"/>
+              <input class="field-input" id="lob-bots" type="number" min="0" max="6" value="${room.settings.aiOpponents}" style="padding:5px;"/>
             </label>
           </div>
-          <div style="display:flex;gap:12px;font-size:12px;">
+          <div style="display:flex;gap:10px;font-size:11.5px;flex-wrap:wrap;">
             <label><input type="checkbox" id="lob-pu" ${room.settings.powerUpsEnabled ? 'checked' : ''}/> Power-Ups</label>
             <label><input type="checkbox" id="lob-persist" ${room.settings.trapPersistence ? 'checked' : ''}/> Keep Traps</label>
+            <label><input type="checkbox" id="lob-nitro" ${room.settings.nitroEnabled ? 'checked' : ''}/> Nitro</label>
           </div>
         `
             : ''
         }
 
         <h4 style="margin:4px 0 0;color:var(--accent-yellow);">Party Chat</h4>
-        <div class="chat-box" id="lob-chat">
+        <div class="chat-box" id="lob-chat" style="min-height:85px;max-height:110px;">
           ${room.chat
             .map(
               (m) => `<div><b style="color:${m.avatarColor};">${m.playerName}:</b> ${m.text}</div>`
@@ -125,12 +185,12 @@ export function renderLobbyUI(
             .join('')}
         </div>
         <div style="display:flex;gap:6px;">
-          <input class="field-input" id="lob-chat-in" placeholder="Say hi..." maxlength="140" style="padding:7px 10px;"/>
+          <input class="field-input" id="lob-chat-in" placeholder="Say hi..." maxlength="140" style="padding:6px 10px;"/>
           <button class="btn btn-cyan btn-sm" id="lob-chat-send">Send</button>
         </div>
-        <div style="display:flex;gap:6px;justify-content:center;">
+        <div style="display:flex;gap:5px;justify-content:center;flex-wrap:wrap;">
           ${['👋', '🔥', '😂', '😈', '🏎️', '🏆']
-            .map((em) => `<button class="btn btn-dark btn-sm lob-emoji" data-em="${em}">${em}</button>`)
+            .map((em) => `<button class="btn btn-dark btn-xs lob-emoji" data-em="${em}">${em}</button>`)
             .join('')}
         </div>
       </div>
@@ -168,6 +228,13 @@ export function renderLobbyUI(
     showToast('Copied invite link!', 'success');
   });
 
+  container.querySelector('#lob-pick-map')?.addEventListener('click', () => {
+    audio.playClick();
+    onOpenMapSelector?.(room.track.id, (mapId) => {
+      net.socket.emit('room:updateSettings', { mapId });
+    });
+  });
+
   container.querySelectorAll('.lob-vote').forEach((btn) => {
     btn.addEventListener('click', () => {
       audio.playClick();
@@ -190,14 +257,27 @@ export function renderLobbyUI(
   if (isHost) {
     const pushSetting = (patch: Partial<RoomSettings>) =>
       net.socket.emit('room:updateSettings', patch);
+
+    container.querySelector('#lob-preset-load')?.addEventListener('change', (e) => {
+      const id = (e.target as HTMLSelectElement).value;
+      const found = presets.find((p) => p.id === id);
+      if (found) {
+        pushSetting(found.settings);
+        showToast(`Applied preset "${found.name}"`, 'success');
+      }
+    });
     container.querySelector('#lob-mode')?.addEventListener('change', (e) => {
       pushSetting({ gameMode: (e.target as HTMLSelectElement).value as RoomSettings['gameMode'] });
     });
+    container.querySelector('#lob-maxspd')?.addEventListener('change', (e) => {
+      const spd = Number((e.target as HTMLSelectElement).value);
+      pushSetting({ maxSpeedKmh: spd, maxBoostedSpeedKmh: Math.round(spd * 1.38) });
+    });
+    container.querySelector('#lob-respawns')?.addEventListener('change', (e) => {
+      pushSetting({ respawnsPerRound: Number((e.target as HTMLSelectElement).value) });
+    });
     container.querySelector('#lob-rounds')?.addEventListener('change', (e) => {
       pushSetting({ rounds: Number((e.target as HTMLInputElement).value) || 5 });
-    });
-    container.querySelector('#lob-budget')?.addEventListener('change', (e) => {
-      pushSetting({ trapBudget: Number((e.target as HTMLInputElement).value) || 100 });
     });
     container.querySelector('#lob-bots')?.addEventListener('change', (e) => {
       pushSetting({ aiOpponents: Number((e.target as HTMLInputElement).value) || 0 });
@@ -207,6 +287,9 @@ export function renderLobbyUI(
     });
     container.querySelector('#lob-persist')?.addEventListener('change', (e) => {
       pushSetting({ trapPersistence: (e.target as HTMLInputElement).checked });
+    });
+    container.querySelector('#lob-nitro')?.addEventListener('change', (e) => {
+      pushSetting({ nitroEnabled: (e.target as HTMLInputElement).checked });
     });
   }
 

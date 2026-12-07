@@ -7,12 +7,46 @@ import {
   queryTrackSurface,
 } from '../track/geometry.js';
 import { TrackDefinition } from '../track/types.js';
-import { InputFrame, PowerUpId, Vec3, VehicleCustomization, VehicleNetState } from '../types/game.js';
+import {
+  DeathCause,
+  GadgetDynamicState,
+  GadgetInstance,
+  InputFrame,
+  PowerUpId,
+  TrapId,
+  Vec3,
+  VehicleCustomization,
+  VehicleNetState,
+} from '../types/game.js';
+import { queryGadgetSurface } from './gadgets.js';
+import {
+  KMH_TO_MS,
+  SURFACE_PHYSICS,
+  SurfaceKind,
+  VehiclePhysicsConfig,
+  resolveVehiclePhysicsConfig,
+  sampleTorqueCurve,
+} from './vehicleConfig.js';
 
 export const FIXED_DT = 1 / 60;
 
+export interface TrapAttributionRecord {
+  trapId: TrapId;
+  trapName: string;
+  ownerId: string;
+  ownerName: string;
+  atMs: number;
+}
+
+export interface VehicleAttributionRecord {
+  attackerId: string;
+  attackerName: string;
+  atMs: number;
+}
+
 export interface VehicleSimContext {
   playerId: string;
+  playerName?: string;
   customization: VehicleCustomization;
   state: VehicleNetState;
   respawnPos: Vec3;
@@ -21,16 +55,36 @@ export interface VehicleSimContext {
   airTimeSec: number;
   coyoteTimer: number;
   wasGrounded: boolean;
-  /** Temporary surface flags set by traps each tick */
+  /** Temporary surface flags set by traps/track each tick */
   onOil: boolean;
   onIce: boolean;
+  onSlime: boolean;
   onConveyor: boolean;
   onAntiGrav: boolean;
   conveyorForce: Vec3;
   externalForce: Vec3;
+  boostedEffectTimer: number;
   teleportImmunityTimer: number;
   hitCooldowns: Record<string, number>;
-  /** Populated during physics step for audio/particle feedback */
+  /** Causal attribution history (4.5s window) */
+  lastTrapHit?: TrapAttributionRecord;
+  lastVehicleHit?: VehicleAttributionRecord;
+  lastSurfaceHazard?: { kind: 'ice' | 'oil'; atMs: number };
+  /** Continuous powertrain & suspension internal state */
+  throttleSmoothed: number;
+  brakeSmoothed: number;
+  steerSmoothed: number;
+  nitroBlend: number;
+  reverseHoldTimer: number;
+  shiftTimer: number;
+  shiftCooldown: number;
+  prevWheelCompression: [number, number, number, number];
+  /** World-space raycast & contact telemetry for F3 debug visualizers */
+  wheelWorldPoints: [Vec3, Vec3, Vec3, Vec3];
+  wheelContactPoints: [Vec3 | null, Vec3 | null, Vec3 | null, Vec3 | null];
+  wheelGrounded: [boolean, boolean, boolean, boolean];
+  prevSurface: SurfaceKind;
+  /** Populated during physics step for audio/particle/HUD feedback */
   events: VehicleStepEvent[];
 }
 
@@ -39,31 +93,62 @@ export type VehicleStepEvent =
   | { type: 'landed'; intensity: number; stunt: boolean }
   | { type: 'checkpoint'; index: number }
   | { type: 'finish'; timeMs: number }
-  | { type: 'fall' }
+  | {
+      type: 'fall';
+      cause: DeathCause;
+      eliminated: boolean;
+      remainingRespawns: number;
+      trapId?: TrapId;
+      trapName?: string;
+      attackerId?: string;
+      attackerName?: string;
+    }
   | { type: 'stunt'; points: number }
   | { type: 'nearmiss'; points: number }
-  | { type: 'collision'; intensity: number; otherId: string };
+  | { type: 'collision'; intensity: number; otherId: string }
+  | { type: 'gear_shift'; fromGear: number; toGear: number; upshift: boolean }
+  | { type: 'exhaust_pop'; intensity: number }
+  | { type: 'suspension_thump'; intensity: number }
+  | { type: 'barrier_hit'; intensity: number };
+
+function zeroVec(): Vec3 {
+  return { x: 0, y: 0, z: 0 };
+}
 
 export function createInitialVehicleContext(
   playerId: string,
   slotIndex: number,
   track: TrackDefinition,
-  customization: VehicleCustomization
+  customization: VehicleCustomization,
+  options?: { maxRespawns?: number; spawnProtectionSec?: number; playerName?: string }
 ): VehicleSimContext {
   const start = getStartGridTransform(track, slotIndex);
+  const maxRespawns = options?.maxRespawns ?? 99;
+  const spawnProt = options?.spawnProtectionSec ?? 0;
   return {
     playerId,
+    playerName: options?.playerName,
     customization,
     state: {
       playerId,
       position: { ...start.position },
       velocity: { x: 0, y: 0, z: 0 },
+      angularVelocity: { x: 0, y: 0, z: 0 },
       yaw: start.yaw,
       pitch: 0,
       roll: 0,
       steerAngle: 0,
       wheelSpin: 0,
       speed: 0,
+      rpm: 900,
+      gear: 1,
+      throttle: 0,
+      brake: 0,
+      isBraking: false,
+      tireSlip: 0,
+      driftAngle: 0,
+      groundedWheels: 4,
+      wheelCompression: [0.35, 0.35, 0.35, 0.35],
       nitro: 75,
       isDrifting: false,
       isBoosting: false,
@@ -75,8 +160,23 @@ export function createInitialVehicleContext(
       finished: false,
       finishTimeMs: 0,
       respawnTimer: 0,
+      remainingRespawns: maxRespawns,
+      maxRespawns,
+      eliminated: false,
+      spawnProtectionTimer: spawnProt,
       stunTimer: 0,
       squashTimer: 0,
+      reverseControlTimer: 0,
+      foamTimer: 0,
+      bubbleTimer: 0,
+      gliderTimer: 0,
+      extraAirJumps: 0,
+      ghostTimer: 0,
+      gripBoostTimer: 0,
+      driftAssistTimer: 0,
+      steerAssistTimer: 0,
+      stabilityTimer: 0,
+      lowGravTimer: 0,
       activePowerUp: null,
       activePowerUpEffect: null,
       effectTimer: 0,
@@ -98,16 +198,273 @@ export function createInitialVehicleContext(
     wasGrounded: true,
     onOil: false,
     onIce: false,
+    onSlime: false,
     onConveyor: false,
     onAntiGrav: false,
-    conveyorForce: { x: 0, y: 0, z: 0 },
-    externalForce: { x: 0, y: 0, z: 0 },
+    conveyorForce: zeroVec(),
+    externalForce: zeroVec(),
+    boostedEffectTimer: 0,
     teleportImmunityTimer: 0,
     hitCooldowns: {},
+    throttleSmoothed: 0,
+    brakeSmoothed: 0,
+    steerSmoothed: 0,
+    nitroBlend: 0,
+    reverseHoldTimer: 0,
+    shiftTimer: 0,
+    shiftCooldown: 0,
+    prevWheelCompression: [0.35, 0.35, 0.35, 0.35],
+    wheelWorldPoints: [zeroVec(), zeroVec(), zeroVec(), zeroVec()],
+    wheelContactPoints: [null, null, null, null],
+    wheelGrounded: [true, true, true, true],
+    prevSurface: 'normal',
     events: [],
   };
 }
 
+/**
+ * Copies simulation state without unnecessary allocations when `dst` is provided.
+ */
+export function cloneVehicleSimContext(src: VehicleSimContext, dst?: VehicleSimContext): VehicleSimContext {
+  const s = src.state;
+  if (!dst) {
+    return {
+      ...src,
+      state: {
+        ...s,
+        position: { ...s.position },
+        velocity: { ...s.velocity },
+        angularVelocity: { ...s.angularVelocity },
+        wheelCompression: [...s.wheelCompression] as [number, number, number, number],
+      },
+      respawnPos: { ...src.respawnPos },
+      conveyorForce: { ...src.conveyorForce },
+      externalForce: { ...src.externalForce },
+      hitCooldowns: { ...src.hitCooldowns },
+      prevWheelCompression: [...src.prevWheelCompression] as [number, number, number, number],
+      wheelWorldPoints: [
+        { ...src.wheelWorldPoints[0] },
+        { ...src.wheelWorldPoints[1] },
+        { ...src.wheelWorldPoints[2] },
+        { ...src.wheelWorldPoints[3] },
+      ],
+      wheelContactPoints: [
+        src.wheelContactPoints[0] ? { ...src.wheelContactPoints[0] } : null,
+        src.wheelContactPoints[1] ? { ...src.wheelContactPoints[1] } : null,
+        src.wheelContactPoints[2] ? { ...src.wheelContactPoints[2] } : null,
+        src.wheelContactPoints[3] ? { ...src.wheelContactPoints[3] } : null,
+      ],
+      wheelGrounded: [...src.wheelGrounded] as [boolean, boolean, boolean, boolean],
+      events: [],
+    };
+  }
+
+  dst.playerId = src.playerId;
+  dst.playerName = src.playerName;
+  dst.customization = src.customization;
+
+  const ds = dst.state;
+  ds.playerId = s.playerId;
+  ds.position.x = s.position.x;
+  ds.position.y = s.position.y;
+  ds.position.z = s.position.z;
+  ds.velocity.x = s.velocity.x;
+  ds.velocity.y = s.velocity.y;
+  ds.velocity.z = s.velocity.z;
+  ds.angularVelocity.x = s.angularVelocity.x;
+  ds.angularVelocity.y = s.angularVelocity.y;
+  ds.angularVelocity.z = s.angularVelocity.z;
+  ds.yaw = s.yaw;
+  ds.pitch = s.pitch;
+  ds.roll = s.roll;
+  ds.steerAngle = s.steerAngle;
+  ds.wheelSpin = s.wheelSpin;
+  ds.speed = s.speed;
+  ds.rpm = s.rpm;
+  ds.gear = s.gear;
+  ds.throttle = s.throttle;
+  ds.brake = s.brake;
+  ds.isBraking = s.isBraking;
+  ds.tireSlip = s.tireSlip;
+  ds.driftAngle = s.driftAngle;
+  ds.groundedWheels = s.groundedWheels;
+  for (let i = 0; i < 4; i++) ds.wheelCompression[i] = s.wheelCompression[i];
+  ds.nitro = s.nitro;
+  ds.isDrifting = s.isDrifting;
+  ds.isBoosting = s.isBoosting;
+  ds.isGrounded = s.isGrounded;
+  ds.surfaceType = s.surfaceType;
+  ds.checkpointIndex = s.checkpointIndex;
+  ds.lapProgress = s.lapProgress;
+  ds.racePosition = s.racePosition;
+  ds.finished = s.finished;
+  ds.finishTimeMs = s.finishTimeMs;
+  ds.respawnTimer = s.respawnTimer;
+  ds.remainingRespawns = s.remainingRespawns;
+  ds.maxRespawns = s.maxRespawns;
+  ds.eliminated = s.eliminated;
+  ds.spawnProtectionTimer = s.spawnProtectionTimer;
+  ds.stunTimer = s.stunTimer;
+  ds.squashTimer = s.squashTimer;
+  ds.reverseControlTimer = s.reverseControlTimer;
+  ds.foamTimer = s.foamTimer;
+  ds.bubbleTimer = s.bubbleTimer;
+  ds.gliderTimer = s.gliderTimer;
+  ds.extraAirJumps = s.extraAirJumps;
+  ds.ghostTimer = s.ghostTimer;
+  ds.gripBoostTimer = s.gripBoostTimer;
+  ds.driftAssistTimer = s.driftAssistTimer;
+  ds.steerAssistTimer = s.steerAssistTimer;
+  ds.stabilityTimer = s.stabilityTimer;
+  ds.lowGravTimer = s.lowGravTimer;
+  ds.activePowerUp = s.activePowerUp;
+  ds.activePowerUpEffect = s.activePowerUpEffect;
+  ds.effectTimer = s.effectTimer;
+  ds.lastProcessedInputSeq = s.lastProcessedInputSeq;
+  ds.jumpCooldown = s.jumpCooldown;
+  ds.jumpAnimTimer = s.jumpAnimTimer;
+  ds.landAnimTimer = s.landAnimTimer;
+  ds.jumpCount = s.jumpCount;
+  ds.fallsCount = s.fallsCount;
+  ds.crashesCount = s.crashesCount;
+  ds.stuntsCount = s.stuntsCount;
+  ds.nearMissCount = s.nearMissCount;
+
+  dst.respawnPos.x = src.respawnPos.x;
+  dst.respawnPos.y = src.respawnPos.y;
+  dst.respawnPos.z = src.respawnPos.z;
+  dst.respawnYaw = src.respawnYaw;
+  dst.lastValidProgress = src.lastValidProgress;
+  dst.airTimeSec = src.airTimeSec;
+  dst.coyoteTimer = src.coyoteTimer;
+  dst.wasGrounded = src.wasGrounded;
+  dst.onOil = src.onOil;
+  dst.onIce = src.onIce;
+  dst.onSlime = src.onSlime;
+  dst.onConveyor = src.onConveyor;
+  dst.onAntiGrav = src.onAntiGrav;
+  dst.conveyorForce.x = src.conveyorForce.x;
+  dst.conveyorForce.y = src.conveyorForce.y;
+  dst.conveyorForce.z = src.conveyorForce.z;
+  dst.externalForce.x = src.externalForce.x;
+  dst.externalForce.y = src.externalForce.y;
+  dst.externalForce.z = src.externalForce.z;
+  dst.boostedEffectTimer = src.boostedEffectTimer;
+  dst.teleportImmunityTimer = src.teleportImmunityTimer;
+  dst.throttleSmoothed = src.throttleSmoothed;
+  dst.brakeSmoothed = src.brakeSmoothed;
+  dst.steerSmoothed = src.steerSmoothed;
+  dst.nitroBlend = src.nitroBlend;
+  dst.reverseHoldTimer = src.reverseHoldTimer;
+  dst.shiftTimer = src.shiftTimer;
+  dst.shiftCooldown = src.shiftCooldown;
+  dst.prevSurface = src.prevSurface;
+  for (let i = 0; i < 4; i++) {
+    dst.prevWheelCompression[i] = src.prevWheelCompression[i];
+    dst.wheelGrounded[i] = src.wheelGrounded[i];
+  }
+  dst.hitCooldowns = { ...src.hitCooldowns };
+  dst.events.length = 0;
+  return dst;
+}
+
+function resolveFallAttribution(
+  ctx: VehicleSimContext,
+  nowMs: number,
+  explicitManual: boolean
+): {
+  cause: DeathCause;
+  trapId?: TrapId;
+  trapName?: string;
+  attackerId?: string;
+  attackerName?: string;
+} {
+  if (explicitManual) return { cause: 'manual_reset' };
+
+  const windowMs = 4500;
+  const trapAge = ctx.lastTrapHit ? nowMs - ctx.lastTrapHit.atMs : Infinity;
+  const vehAge = ctx.lastVehicleHit ? nowMs - ctx.lastVehicleHit.atMs : Infinity;
+
+  if (trapAge <= windowMs && trapAge <= vehAge && ctx.lastTrapHit) {
+    return {
+      cause: 'trap',
+      trapId: ctx.lastTrapHit.trapId,
+      trapName: ctx.lastTrapHit.trapName,
+      attackerId: ctx.lastTrapHit.ownerId,
+      attackerName: ctx.lastTrapHit.ownerName,
+    };
+  }
+  if (vehAge <= windowMs && ctx.lastVehicleHit) {
+    return {
+      cause: 'vehicle',
+      attackerId: ctx.lastVehicleHit.attackerId,
+      attackerName: ctx.lastVehicleHit.attackerName,
+    };
+  }
+  if (ctx.lastSurfaceHazard && nowMs - ctx.lastSurfaceHazard.atMs <= 3000) {
+    return { cause: ctx.lastSurfaceHazard.kind };
+  }
+  return { cause: 'fall' };
+}
+
+function handleVehicleFallOut(
+  ctx: VehicleSimContext,
+  options: {
+    respawnPenaltySec?: number;
+    unlimitedRespawns?: boolean;
+    raceElapsedMs: number;
+  },
+  explicitManual: boolean
+): void {
+  const s = ctx.state;
+  s.fallsCount += 1;
+  s.velocity = zeroVec();
+  s.angularVelocity = zeroVec();
+  s.bubbleTimer = 0;
+  s.gliderTimer = 0;
+
+  const attr = resolveFallAttribution(ctx, options.raceElapsedMs, explicitManual);
+
+  if (!options.unlimitedRespawns && s.remainingRespawns <= 0) {
+    s.eliminated = true;
+    s.respawnTimer = 0;
+    ctx.events.push({
+      type: 'fall',
+      cause: attr.cause === 'manual_reset' ? 'eliminated' : attr.cause,
+      eliminated: true,
+      remainingRespawns: 0,
+      trapId: attr.trapId,
+      trapName: attr.trapName,
+      attackerId: attr.attackerId,
+      attackerName: attr.attackerName,
+    });
+    return;
+  }
+
+  if (!options.unlimitedRespawns) {
+    s.remainingRespawns = Math.max(0, s.remainingRespawns - 1);
+  }
+  s.respawnTimer = explicitManual
+    ? Math.max(0.4, (options.respawnPenaltySec ?? 1.4) * 0.65)
+    : options.respawnPenaltySec ?? 1.4;
+
+  ctx.events.push({
+    type: 'fall',
+    cause: attr.cause,
+    eliminated: false,
+    remainingRespawns: s.remainingRespawns,
+    trapId: attr.trapId,
+    trapName: attr.trapName,
+    attackerId: attr.attackerId,
+    attackerName: attr.attackerName,
+  });
+}
+
+/**
+ * Steps a single vehicle using physical forces, 4-wheel raycast suspension,
+ * 6-speed automatic transmission, Pacejka-style tire grip, rear-slip drifting,
+ * host max-speed enforcement, respawn tracking, gadget surfaces, and sub-stepped collisions.
+ */
 export function stepVehiclePhysics(
   ctx: VehicleSimContext,
   input: InputFrame,
@@ -115,25 +472,55 @@ export function stepVehiclePhysics(
   options: {
     dt?: number;
     nitroStrength?: number;
+    nitroEnabled?: boolean;
+    maxSpeedKmh?: number;
+    maxBoostedSpeedKmh?: number;
     jumpForce?: number;
     jumpCooldownSec?: number;
     respawnPenaltySec?: number;
+    spawnProtectionSec?: number;
+    unlimitedRespawns?: boolean;
     raceElapsedMs: number;
     allowControl: boolean;
+    gadgets?: GadgetInstance[];
+    gadgetStates?: Map<string, GadgetDynamicState>;
+    physicsOverrides?: Partial<VehiclePhysicsConfig>;
   }
 ): void {
-  const dt = options.dt ?? FIXED_DT;
+  const dt = clamp(options.dt ?? FIXED_DT, 0.001, 0.05);
   const s = ctx.state;
   ctx.events = [];
 
-  // Tick cooldowns & jump/land timers
+  if (s.eliminated) {
+    s.speed = 0;
+    s.rpm = 900;
+    s.velocity = zeroVec();
+    s.lastProcessedInputSeq = Math.max(s.lastProcessedInputSeq, input.seq);
+    return;
+  }
+
+  // Tick cooldowns & status timers
   if (ctx.teleportImmunityTimer > 0) ctx.teleportImmunityTimer = Math.max(0, ctx.teleportImmunityTimer - dt);
+  if (ctx.boostedEffectTimer > 0) ctx.boostedEffectTimer = Math.max(0, ctx.boostedEffectTimer - dt);
   if (ctx.coyoteTimer > 0) ctx.coyoteTimer = Math.max(0, ctx.coyoteTimer - dt);
+  if (ctx.shiftTimer > 0) ctx.shiftTimer = Math.max(0, ctx.shiftTimer - dt);
+  if (ctx.shiftCooldown > 0) ctx.shiftCooldown = Math.max(0, ctx.shiftCooldown - dt);
+  if (s.spawnProtectionTimer > 0) s.spawnProtectionTimer = Math.max(0, s.spawnProtectionTimer - dt);
   if (s.jumpCooldown > 0) s.jumpCooldown = Math.max(0, s.jumpCooldown - dt);
   if (s.jumpAnimTimer > 0) s.jumpAnimTimer = Math.max(0, s.jumpAnimTimer - dt);
   if (s.landAnimTimer > 0) s.landAnimTimer = Math.max(0, s.landAnimTimer - dt);
   if (s.stunTimer > 0) s.stunTimer = Math.max(0, s.stunTimer - dt);
   if (s.squashTimer > 0) s.squashTimer = Math.max(0, s.squashTimer - dt);
+  if (s.reverseControlTimer > 0) s.reverseControlTimer = Math.max(0, s.reverseControlTimer - dt);
+  if (s.foamTimer > 0) s.foamTimer = Math.max(0, s.foamTimer - dt);
+  if (s.bubbleTimer > 0) s.bubbleTimer = Math.max(0, s.bubbleTimer - dt);
+  if (s.gliderTimer > 0) s.gliderTimer = Math.max(0, s.gliderTimer - dt);
+  if (s.ghostTimer > 0) s.ghostTimer = Math.max(0, s.ghostTimer - dt);
+  if (s.gripBoostTimer > 0) s.gripBoostTimer = Math.max(0, s.gripBoostTimer - dt);
+  if (s.driftAssistTimer > 0) s.driftAssistTimer = Math.max(0, s.driftAssistTimer - dt);
+  if (s.steerAssistTimer > 0) s.steerAssistTimer = Math.max(0, s.steerAssistTimer - dt);
+  if (s.stabilityTimer > 0) s.stabilityTimer = Math.max(0, s.stabilityTimer - dt);
+  if (s.lowGravTimer > 0) s.lowGravTimer = Math.max(0, s.lowGravTimer - dt);
   if (s.effectTimer > 0) {
     s.effectTimer = Math.max(0, s.effectTimer - dt);
     if (s.effectTimer === 0) s.activePowerUpEffect = null;
@@ -151,48 +538,70 @@ export function stepVehiclePhysics(
     s.velocity.x = 0;
     s.velocity.y = 0;
     s.velocity.z = 0;
+    s.angularVelocity.x = 0;
+    s.angularVelocity.y = 0;
+    s.angularVelocity.z = 0;
+    s.speed = 0;
+    s.rpm = 900;
     if (s.respawnTimer === 0) {
-      s.position = { ...ctx.respawnPos, y: ctx.respawnPos.y + 0.8 };
+      s.position = { ...ctx.respawnPos, y: ctx.respawnPos.y + 0.55 };
       s.yaw = ctx.respawnYaw;
       s.pitch = 0;
       s.roll = 0;
       s.stunTimer = 0;
+      s.reverseControlTimer = 0;
+      s.foamTimer = 0;
+      s.spawnProtectionTimer = options.spawnProtectionSec ?? 2.0;
       s.isGrounded = true;
+      s.groundedWheels = 4;
+      s.gear = 1;
+      ctx.wasGrounded = true;
+      ctx.lastTrapHit = undefined;
+      ctx.lastVehicleHit = undefined;
+      ctx.lastSurfaceHazard = undefined;
     }
     return;
   }
 
-  // Manual reset (R)
+  // Manual reset (R) consumes an available respawn cleanly
   if (options.allowControl && input.reset && !s.finished) {
-    s.fallsCount += 1;
-    s.respawnTimer = Math.max(0.4, (options.respawnPenaltySec ?? 1.4) * 0.65);
-    s.velocity = { x: 0, y: 0, z: 0 };
-    ctx.events.push({ type: 'fall' });
+    handleVehicleFallOut(ctx, options, true);
     return;
   }
 
   const model = VEHICLE_CATALOG[ctx.customization.modelId] ?? VEHICLE_CATALOG.sports;
+  const cfg = resolveVehiclePhysicsConfig(ctx.customization.modelId, options.physicsOverrides);
+  const nitroEnabled = options.nitroEnabled ?? true;
   const nitroMul = options.nitroStrength ?? 1.0;
 
-  // Power-up stat modifiers
+  // Power-up & Host Max Speed configuration
   const isGiant = s.activePowerUpEffect === 'giant';
   const isShrink = s.activePowerUpEffect === 'shrink';
+  const scaleFactor = isGiant ? 1.38 : isShrink ? 0.68 : 1.0;
+  const effMass = cfg.mass * (isGiant ? 1.7 : isShrink ? 0.72 : 1.0);
 
-  const maxSpeed =
-    38 *
-    model.topSpeedBias *
-    (isGiant ? 1.04 : isShrink ? 1.03 : 1.0);
-  const accelRate = 33 * model.accelBias * (isShrink ? 1.08 : 1.0);
-  const reverseMax = 15;
-  const brakeDecel = 40;
+  const hasHostLimit = typeof options.maxSpeedKmh === 'number';
+  const configuredMaxMs = hasHostLimit
+    ? clamp(options.maxSpeedKmh!, 30, 180) * KMH_TO_MS
+    : cfg.maxSpeed;
+  const maxSpeed = configuredMaxMs * (isGiant ? 1.04 : isShrink ? 1.03 : 1.0);
+  const boostHeadroomMs = hasHostLimit
+    ? Math.max(
+        0,
+        clamp(options.maxBoostedSpeedKmh ?? options.maxSpeedKmh! * 1.28, options.maxSpeedKmh!, 220) *
+          KMH_TO_MS -
+          maxSpeed
+      )
+    : cfg.nitroExtraTopSpeed * nitroMul;
 
-  const throttle = options.allowControl && s.stunTimer <= 0 && !s.finished ? clamp(input.throttle, -1, 1) : 0;
-  const steerInput = options.allowControl && s.stunTimer <= 0 && !s.finished ? clamp(input.steer, -1, 1) : 0;
-  const handbrake = options.allowControl && s.stunTimer <= 0 && !s.finished ? input.handbrake : false;
-  const wantNitro = options.allowControl && s.stunTimer <= 0 && !s.finished ? input.nitro : false;
-  const wantJump = options.allowControl && s.stunTimer <= 0 && !s.finished ? Boolean(input.jump) : false;
+  const canControl = options.allowControl && s.stunTimer <= 0 && !s.finished && s.bubbleTimer <= 0;
+  const rawThrottleCmd = canControl ? clamp(input.throttle, -1, 1) : 0;
+  const rawSteerInput = canControl ? clamp(input.steer, -1, 1) : 0;
+  const rawSteerCmd = s.reverseControlTimer > 0 ? -rawSteerInput : rawSteerInput;
+  const handbrake = canControl ? input.handbrake : false;
+  const wantNitro = nitroEnabled && canControl ? input.nitro : false;
+  const wantJump = canControl ? Boolean(input.jump) : false;
 
-  // Forward / Right unit vectors on XZ plane from yaw
   const fwdX = Math.sin(s.yaw);
   const fwdZ = Math.cos(s.yaw);
   const rightX = Math.cos(s.yaw);
@@ -201,111 +610,517 @@ export function stepVehiclePhysics(
   let vFwd = s.velocity.x * fwdX + s.velocity.z * fwdZ;
   let vLat = s.velocity.x * rightX + s.velocity.z * rightZ;
 
-  // Determine surface type
-  if (ctx.onOil) s.surfaceType = 'oil';
+  // 1. Frame-rate-independent digital input conditioning
+  let desiredGas = 0;
+  let desiredBrake = 0;
+  let wantsReverseDrive = false;
+  if (rawThrottleCmd > 0.02) {
+    desiredGas = rawThrottleCmd;
+    ctx.reverseHoldTimer = 0;
+  } else if (rawThrottleCmd < -0.02) {
+    if (vFwd > 1.2) {
+      desiredBrake = -rawThrottleCmd;
+      ctx.reverseHoldTimer = 0;
+    } else if (vFwd > -0.4 && ctx.reverseHoldTimer < 0.14) {
+      desiredBrake = -rawThrottleCmd;
+      ctx.reverseHoldTimer += dt;
+    } else {
+      wantsReverseDrive = true;
+      desiredGas = -rawThrottleCmd;
+    }
+  } else {
+    ctx.reverseHoldTimer = 0;
+  }
+
+  ctx.throttleSmoothed = lerp(
+    ctx.throttleSmoothed,
+    desiredGas,
+    1 - Math.exp(-cfg.throttleResponseRate * dt)
+  );
+  ctx.brakeSmoothed = lerp(
+    ctx.brakeSmoothed,
+    desiredBrake,
+    1 - Math.exp(-cfg.brakeResponseRate * dt)
+  );
+  s.throttle = ctx.throttleSmoothed;
+  s.brake = ctx.brakeSmoothed;
+  s.isBraking = ctx.brakeSmoothed > 0.1 || (handbrake && Math.abs(vFwd) > 1.0);
+
+  const steerRate =
+    Math.abs(rawSteerCmd) > Math.abs(ctx.steerSmoothed) ? cfg.steerInputRate : cfg.steerReturnRate;
+  ctx.steerSmoothed = lerp(ctx.steerSmoothed, rawSteerCmd, 1 - Math.exp(-steerRate * dt));
+
+  const speedNorm = clamp(Math.abs(vFwd) / Math.max(10, maxSpeed * 0.9), 0, 1);
+  const maxSteerAngle = lerp(cfg.maxSteerAngleLowSpeed, cfg.maxSteerAngleHighSpeed, speedNorm);
+  s.steerAngle = lerp(
+    s.steerAngle,
+    ctx.steerSmoothed * maxSteerAngle,
+    1 - Math.exp(-16 * dt)
+  );
+
+  // Nitro ramp & fuel management
+  const canBoost = wantNitro && s.nitro > 1.5;
+  s.isBoosting = canBoost || ctx.boostedEffectTimer > 0;
+  ctx.nitroBlend = lerp(
+    ctx.nitroBlend,
+    s.isBoosting ? 1 : 0,
+    1 - Math.exp(-cfg.nitroRampRate * dt)
+  );
+  if (canBoost) {
+    s.nitro = Math.max(0, s.nitro - cfg.nitroDrainRate * dt);
+  } else if (nitroEnabled) {
+    s.nitro = Math.min(100, s.nitro + cfg.nitroPassiveRegen * dt);
+  }
+
+  // Apply track conveyor/bounce/lowGrav zones at elapsedMs
+  const tSec = options.raceElapsedMs * 0.001;
+  if (track.conveyorZones) {
+    for (const cz of track.conveyorZones) {
+      if (Math.abs(s.position.y - cz.center.y) > 2.5) continue;
+      const dx = s.position.x - cz.center.x;
+      const dz = s.position.z - cz.center.z;
+      const cosR = Math.cos(-cz.rotationY);
+      const sinR = Math.sin(-cz.rotationY);
+      const lx = dx * cosR - dz * sinR;
+      const lz = dx * sinR + dz * cosR;
+      if (Math.abs(lx) <= cz.halfX && Math.abs(lz) <= cz.halfZ) {
+        ctx.onConveyor = true;
+        ctx.conveyorForce.x = cz.dirX * cz.force;
+        ctx.conveyorForce.z = cz.dirZ * cz.force;
+      }
+    }
+  }
+  if (track.bounceZones && s.isGrounded) {
+    for (const bz of track.bounceZones) {
+      if (
+        Math.hypot(s.position.x - bz.center.x, s.position.z - bz.center.z) <= bz.radius &&
+        Math.abs(s.position.y - bz.center.y) < 2.2
+      ) {
+        s.velocity.y = Math.max(s.velocity.y, bz.impulseY);
+        s.isGrounded = false;
+      }
+    }
+  }
+  if (track.lowGravZones) {
+    for (const lg of track.lowGravZones) {
+      if (
+        Math.hypot(s.position.x - lg.center.x, s.position.z - lg.center.z) <= lg.radius &&
+        Math.abs(s.position.y - lg.center.y) < 16
+      ) {
+        ctx.onAntiGrav = true;
+      }
+    }
+  }
+
+  // Check moving track platforms + driveable gadgets as valid surfaces
+  const sampleAllSurfaces = (px: number, py: number, pz: number, maxStepUp: number) => {
+    const roadHit = queryTrackSurface(track, px, py, pz, maxStepUp, 0.25);
+    const gadHit = queryGadgetSurface(options.gadgets, options.gadgetStates, px, py, pz, maxStepUp);
+
+    let platHitY = -Infinity;
+    let platVelX = 0;
+    let platVelY = 0;
+    let platVelZ = 0;
+    if (track.movingPlatforms) {
+      for (const mp of track.movingPlatforms) {
+        const osc = Math.sin(tSec * mp.speed + (mp.phaseOffset ?? 0)) * mp.amplitude;
+        const dOsc = Math.cos(tSec * mp.speed + (mp.phaseOffset ?? 0)) * mp.amplitude * mp.speed;
+        const mx = mp.center.x + (mp.axis === 'x' ? osc : 0);
+        const my = mp.center.y + (mp.axis === 'y' ? osc : 0);
+        const mz = mp.center.z + (mp.axis === 'z' ? osc : 0);
+        if (Math.abs(px - mx) <= mp.halfX + 0.3 && Math.abs(pz - mz) <= mp.halfZ + 0.3 && my <= py + maxStepUp) {
+          if (my > platHitY) {
+            platHitY = my;
+            platVelX = mp.axis === 'x' ? dOsc : 0;
+            platVelY = mp.axis === 'y' ? dOsc : 0;
+            platVelZ = mp.axis === 'z' ? dOsc : 0;
+          }
+        }
+      }
+    }
+
+    let chosenY = roadHit ? roadHit.surfaceY : -Infinity;
+    let chosenNormal = roadHit ? roadHit.normal : { x: 0, y: 1, z: 0 };
+    let source: 'road' | 'gadget' | 'platform' | 'none' = roadHit ? 'road' : 'none';
+    let carryX = 0;
+    let carryY = 0;
+    let carryZ = 0;
+
+    if (gadHit && gadHit.surfaceY > chosenY) {
+      chosenY = gadHit.surfaceY;
+      chosenNormal = gadHit.normal;
+      source = 'gadget';
+      carryX = gadHit.carriedVelX;
+      carryY = gadHit.carriedVelY;
+      carryZ = gadHit.carriedVelZ;
+    }
+    if (platHitY > chosenY) {
+      chosenY = platHitY;
+      chosenNormal = { x: 0, y: 1, z: 0 };
+      source = 'platform';
+      carryX = platVelX;
+      carryY = platVelY;
+      carryZ = platVelZ;
+    }
+
+    return {
+      roadHit,
+      gadHit,
+      source,
+      surfaceY: chosenY,
+      normal: chosenNormal,
+      carryX,
+      carryY,
+      carryZ,
+    };
+  };
+
+  // 2. 4-Wheel Independent Raycast Suspension Probe
+  const halfTrack = model.width * 0.48 * scaleFactor;
+  const halfWheelbase = model.length * 0.35 * scaleFactor;
+  const wheelOffX = [-halfTrack, halfTrack, -halfTrack, halfTrack];
+  const wheelOffZ = [halfWheelbase, halfWheelbase, -halfWheelbase, -halfWheelbase];
+  const restLen = cfg.suspensionRestLength * scaleFactor;
+  const rideHeight = 0.36 * scaleFactor;
+
+  let centerProbe = sampleAllSurfaces(s.position.x, s.position.y, s.position.z, 2.2);
+
+  let groundedCount = 0;
+  let highestWheelSurfaceY = -Infinity;
+  let detectedZoneSurface: SurfaceKind | null = null;
+  let bankAngleSum = 0;
+
+  for (let i = 0; i < 4; i++) {
+    const wx = s.position.x + rightX * wheelOffX[i] + fwdX * wheelOffZ[i];
+    const wz = s.position.z + rightZ * wheelOffX[i] + fwdZ * wheelOffZ[i];
+    const pitchDrop = -wheelOffZ[i] * Math.sin(s.pitch);
+    const rollDrop = wheelOffX[i] * Math.sin(s.roll);
+    const wy = s.position.y + pitchDrop + rollDrop;
+
+    ctx.wheelWorldPoints[i].x = wx;
+    ctx.wheelWorldPoints[i].y = wy;
+    ctx.wheelWorldPoints[i].z = wz;
+
+    const wp = sampleAllSurfaces(wx, wy + 0.35, wz, 2.0);
+    if (wp.source !== 'none') {
+      const clearance = wy - wp.surfaceY;
+      if (clearance <= rideHeight + restLen * 0.72 && clearance >= -1.2 && s.velocity.y <= 5.5) {
+        groundedCount += 1;
+        ctx.wheelGrounded[i] = true;
+        ctx.wheelContactPoints[i] = { x: wx, y: wp.surfaceY, z: wz };
+
+        const targetComp = clamp(
+          (rideHeight + restLen * 0.45 - clearance) / cfg.suspensionMaxTravel,
+          0,
+          1
+        );
+        ctx.prevWheelCompression[i] = s.wheelCompression[i];
+        s.wheelCompression[i] = lerp(s.wheelCompression[i], targetComp, 1 - Math.exp(-22 * dt));
+
+        if (wp.roadHit) {
+          bankAngleSum += wp.roadHit.segment.bankAngle ?? 0;
+          if (wp.roadHit.surfaceOverride) detectedZoneSurface = wp.roadHit.surfaceOverride;
+        }
+        if (wp.surfaceY > highestWheelSurfaceY) highestWheelSurfaceY = wp.surfaceY;
+      } else {
+        ctx.wheelGrounded[i] = false;
+        ctx.wheelContactPoints[i] = null;
+        ctx.prevWheelCompression[i] = s.wheelCompression[i];
+        s.wheelCompression[i] = lerp(s.wheelCompression[i], 0, 1 - Math.exp(-12 * dt));
+      }
+    } else {
+      ctx.wheelGrounded[i] = false;
+      ctx.wheelContactPoints[i] = null;
+      ctx.prevWheelCompression[i] = s.wheelCompression[i];
+      s.wheelCompression[i] = lerp(s.wheelCompression[i], 0, 1 - Math.exp(-12 * dt));
+    }
+  }
+
+  const frontRollDelta = s.wheelCompression[0] - s.wheelCompression[1];
+  const rearRollDelta = s.wheelCompression[2] - s.wheelCompression[3];
+  const antiRollTorqueX = (frontRollDelta + rearRollDelta) * cfg.antiRollStiffness * 0.0005;
+
+  const avgCompJump =
+    (Math.max(0, s.wheelCompression[0] - ctx.prevWheelCompression[0]) +
+      Math.max(0, s.wheelCompression[1] - ctx.prevWheelCompression[1]) +
+      Math.max(0, s.wheelCompression[2] - ctx.prevWheelCompression[2]) +
+      Math.max(0, s.wheelCompression[3] - ctx.prevWheelCompression[3])) *
+    0.25;
+  if (groundedCount >= 2 && avgCompJump > 0.16 && ctx.wasGrounded) {
+    ctx.events.push({ type: 'suspension_thump', intensity: clamp(avgCompJump * 2.5, 0.2, 1.0) });
+  }
+
+  s.groundedWheels = groundedCount;
+
+  // Resolve effective surface type
+  if (ctx.onSlime) s.surfaceType = 'slime';
+  else if (ctx.onOil) s.surfaceType = 'oil';
   else if (ctx.onIce) s.surfaceType = 'ice';
   else if (ctx.onAntiGrav) s.surfaceType = 'antigrav';
   else if (ctx.onConveyor) s.surfaceType = 'conveyor';
+  else if (centerProbe.gadHit?.isHighGrip) s.surfaceType = 'asphalt';
+  else if (detectedZoneSurface) s.surfaceType = detectedZoneSurface;
+  else if (centerProbe.roadHit?.surfaceOverride) s.surfaceType = centerProbe.roadHit.surfaceOverride;
   else s.surfaceType = 'normal';
+  ctx.prevSurface = s.surfaceType;
 
-  const gripMultiplier =
-    s.surfaceType === 'oil' ? 0.22 : s.surfaceType === 'ice' ? 0.32 : 1.0;
-
-  // Nitro boost
-  const canBoost = wantNitro && s.nitro > 1.5;
-  s.isBoosting = canBoost;
-  if (canBoost) {
-    s.nitro = Math.max(0, s.nitro - 28 * dt);
-  } else {
-    s.nitro = Math.min(100, s.nitro + 3.5 * dt);
+  if (s.surfaceType === 'ice' || s.surfaceType === 'oil') {
+    ctx.lastSurfaceHazard = { kind: s.surfaceType, atMs: options.raceElapsedMs };
   }
 
-  // Smooth steering visual angle
-  s.steerAngle = lerp(s.steerAngle, steerInput * 0.55, clamp(dt * 12, 0, 1));
+  const surfSpec = SURFACE_PHYSICS[s.surfaceType] ?? SURFACE_PHYSICS.normal;
+  const gripBuffMul = s.gripBoostTimer > 0 ? 1.45 : 1.0;
 
-  // Drifting state
+  const nearSurface =
+    centerProbe.source !== 'none' &&
+    s.position.y <= centerProbe.surfaceY + rideHeight + 0.34 &&
+    s.velocity.y <= 5.5;
+  const groundedNow = nearSurface || (groundedCount >= 2 && s.velocity.y <= 5.5);
+
+  // 3. Transmission & RPM (automatically adapts cleanly to configured host maxSpeedKmh!)
+  const effWheelRadius = Math.max(0.28, model.wheelRadius);
+  const wheelOmega = Math.abs(vFwd) / effWheelRadius;
+  const wheelRpm = (wheelOmega * 60) / (2 * Math.PI);
+  const rpmSpeedNormScale = clamp(40 / Math.max(10, maxSpeed), 0.75, 2.2);
+
+  if (wantsReverseDrive) {
+    if (s.gear !== -1) {
+      ctx.events.push({ type: 'gear_shift', fromGear: s.gear, toGear: -1, upshift: false });
+      s.gear = -1;
+      ctx.shiftTimer = cfg.shiftDurationSec;
+    }
+  } else {
+    if (s.gear < 1) {
+      s.gear = 1;
+      ctx.shiftCooldown = cfg.shiftCooldownSec;
+    }
+    const gearRatio = cfg.gearRatios[s.gear + 1] ?? 1.0;
+    const coupledRpm = wheelRpm * Math.abs(gearRatio) * cfg.finalDrive * rpmSpeedNormScale;
+
+    if (groundedNow && ctx.shiftCooldown <= 0) {
+      if (coupledRpm > cfg.shiftUpRpm && s.gear < 6 && ctx.throttleSmoothed > 0.2) {
+        const prevG = s.gear;
+        s.gear += 1;
+        ctx.shiftTimer = cfg.shiftDurationSec;
+        ctx.shiftCooldown = cfg.shiftCooldownSec;
+        ctx.events.push({ type: 'gear_shift', fromGear: prevG, toGear: s.gear, upshift: true });
+      } else if (coupledRpm < cfg.shiftDownRpm && s.gear > 1) {
+        const prevG = s.gear;
+        s.gear -= 1;
+        ctx.shiftTimer = cfg.shiftDurationSec * 0.85;
+        ctx.shiftCooldown = cfg.shiftCooldownSec;
+        ctx.events.push({ type: 'gear_shift', fromGear: prevG, toGear: s.gear, upshift: false });
+      }
+    }
+  }
+
+  const activeGearIndex = s.gear === -1 ? 0 : clamp(s.gear + 1, 2, cfg.gearRatios.length - 1);
+  const activeGearRatio = Math.abs(cfg.gearRatios[activeGearIndex] ?? 1.2);
+  const driveWheelRpm = (Math.abs(vFwd) / effWheelRadius) * (60 / (2 * Math.PI));
+  const mechanicalRpm = driveWheelRpm * activeGearRatio * cfg.finalDrive * rpmSpeedNormScale;
+  const clutchSlipRpm =
+    cfg.idleRpm +
+    ctx.throttleSmoothed * 2400 * (1 - clamp(Math.abs(vFwd) / 6.5, 0, 1)) +
+    (canBoost ? 480 : 0);
+  const freeRevTarget =
+    groundedNow
+      ? Math.max(mechanicalRpm, clutchSlipRpm)
+      : cfg.idleRpm + ctx.throttleSmoothed * (cfg.redlineRpm - cfg.idleRpm) * 0.92;
+  const clampedTargetRpm = clamp(
+    ctx.shiftTimer > 0 ? freeRevTarget * 0.86 : freeRevTarget,
+    cfg.idleRpm,
+    cfg.maxRpm
+  );
+  const prevRpm = s.rpm;
+  s.rpm = lerp(s.rpm, clampedTargetRpm, 1 - Math.exp(-(clampedTargetRpm > s.rpm ? 14 : 9.5) * dt));
+
+  if (prevRpm > 5400 && rawThrottleCmd <= 0.05 && ctx.throttleSmoothed > 0.4 && Math.random() < 0.35) {
+    ctx.events.push({ type: 'exhaust_pop', intensity: clamp((prevRpm - 4500) / 3000, 0.3, 1.0) });
+  }
+
+  // 4. Longitudinal & Lateral Forces
+  let longForce = 0;
+  let longAccelApplied = 0;
+  let driftSlipScore = 0;
+
   const drifting =
-    s.isGrounded &&
+    groundedNow &&
     handbrake &&
-    Math.abs(vFwd) > 10 &&
-    Math.abs(steerInput) > 0.15;
+    Math.abs(vFwd) > Math.min(cfg.driftEntrySpeed, maxSpeed * 0.45) &&
+    Math.abs(ctx.steerSmoothed) > 0.12;
   s.isDrifting = drifting;
 
-  if (drifting) {
-    s.nitro = Math.min(100, s.nitro + 14 * dt);
-  }
+  if (groundedNow) {
+    const torqueFactor = sampleTorqueCurve(s.rpm, cfg.torqueCurve);
+    const topTarget = maxSpeed + ctx.nitroBlend * boostHeadroomMs;
+    const effReverseMax = Math.min(cfg.reverseMaxSpeed, maxSpeed * 0.65);
 
-  if (s.isGrounded) {
-    // Steering rate scales cleanly with forward speed and flips in reverse
-    const speedFactor = clamp(Math.abs(vFwd) / 14, 0.22, 1.0);
-    const dirSign = vFwd >= -0.5 ? 1 : -1;
-    const baseTurnRate = 2.68 * model.handlingBias * (isShrink ? 1.15 : 1.0);
-    const driftTurnBoost = drifting ? 1.32 : 1.0;
-    const surfaceTurnMul = s.surfaceType === 'ice' ? 0.58 : s.surfaceType === 'oil' ? 0.5 : 1.0;
+    if (wantsReverseDrive) {
+      if (vFwd > -effReverseMax) {
+        const revFactor = clamp(1 - Math.max(0, -vFwd) / Math.max(4, effReverseMax), 0.15, 1);
+        const rawForce =
+          (cfg.enginePeakTorque *
+            Math.abs(cfg.gearRatios[0]) *
+            cfg.finalDrive *
+            0.42 *
+            ctx.throttleSmoothed *
+            revFactor) /
+          effWheelRadius;
+        longForce -= rawForce * surfSpec.accelMultiplier;
+      }
+    } else if (ctx.throttleSmoothed > 0.02) {
+      const shiftCut = ctx.shiftTimer > 0 ? 0.35 : 1.0;
+      // Regulate propulsion smoothly as forward speed approaches host topTarget (without clipping external forces!)
+      const speedTaper = clamp((topTarget - vFwd) / Math.max(5.5, topTarget * 0.36), 0, 1.05);
+      const gearTorque =
+        (cfg.enginePeakTorque *
+          torqueFactor *
+          activeGearRatio *
+          cfg.finalDrive *
+          (1 + ctx.nitroBlend * (cfg.nitroTorqueMultiplier - 1) * nitroMul)) /
+        effWheelRadius;
+      const nitroPush = canBoost ? ctx.nitroBlend * cfg.nitroExtraForce * nitroMul : 0;
+      longForce +=
+        (gearTorque * ctx.throttleSmoothed + nitroPush) *
+        shiftCut *
+        speedTaper *
+        surfSpec.accelMultiplier;
+    }
 
-    // A/Left (steerInput < 0) should turn left (+yaw in right-handed +Z forward, +X left? Wait:)
-    // Check yaw direction: fwdX = sin(yaw), fwdZ = cos(yaw).
-    // If yaw=0 -> fwd=(0,0,1). Increasing yaw (+delta) gives fwd=(+sin, 0, cos) -> turns toward +X!
-    // Look from +Y down onto XZ with camera behind car at -Z looking toward +Z:
-    // Forward is +Z. Right-hand rule: +X is to the LEFT of +Z! Wait:
-    // Cross(up(0,1,0), fwd(0,0,1)) = (1, 0, 0). Wait: in Three.js standard right-handed coords:
-    // Up is +Y, Forward is +Z -> Left is +X, Right is -X!
-    // Wait let's double check! Point your right fingers +Z, curl toward +Y -> thumb points +X? No:
-    // +X = (1,0,0), +Y = (0,1,0), +Z = (0,0,1).
-    // Stand at (0,0,-5) looking at (0,0,0) with head at +Y:
-    // +X is to your LEFT! -X is to your RIGHT!
-    // Let's verify: standard camera looking along +Z with up=+Y:
-    // right = normalize(forward x up) = (0,0,1) x (0,1,0) = (-1, 0, 0)!
-    // YES! +X is LEFT when facing +Z!
-    // Therefore:
-    // - Steer LEFT (steerInput = -1) => want to turn toward +X => yaw must INCREASE => -steerInput!
-    // - Steer RIGHT (steerInput = +1) => want to turn toward -X => yaw must DECREASE => -steerInput!
-    s.yaw = normalizeAngle(
-      s.yaw - steerInput * baseTurnRate * driftTurnBoost * surfaceTurnMul * speedFactor * dirSign * dt
+    if (ctx.brakeSmoothed > 0.02) {
+      const absPulse = vFwd > 6 ? 1 - (1 - cfg.absAssist) * 0.18 : 1;
+      longForce -=
+        Math.sign(vFwd) *
+        cfg.brakeForce *
+        ctx.brakeSmoothed *
+        absPulse *
+        surfSpec.longitudinalGrip *
+        gripBuffMul;
+    }
+
+    if (handbrake && !drifting && Math.abs(vFwd) > 0.2) {
+      longForce -=
+        Math.sign(vFwd) * cfg.handbrakeForce * surfSpec.longitudinalGrip * gripBuffMul;
+    }
+
+    if (ctx.throttleSmoothed <= 0.05 && ctx.brakeSmoothed <= 0.05) {
+      const engBrake =
+        -Math.sign(vFwd) *
+        cfg.engineBrakingCoeff *
+        activeGearRatio *
+        clamp(Math.abs(vFwd) / 6, 0, 1);
+      longForce += engBrake;
+    }
+
+    const normalLoad = effMass * Math.abs(cfg.gravity) + cfg.downforceCoeff * vFwd * vFwd;
+    const rollResist =
+      -Math.sign(vFwd) *
+      normalLoad *
+      cfg.rollingResistanceCoeff *
+      surfSpec.rollingResistance *
+      clamp(Math.abs(vFwd) / 1.5, 0, 1);
+    const aeroDrag = -0.5 * 1.225 * cfg.aeroDragCoeff * vFwd * Math.abs(vFwd);
+
+    // Gentle aerodynamic limiter ONLY when gently above topTarget while not hit by a big external impulse
+    let overspeedDrag = 0;
+    if (vFwd > topTarget && ctx.throttleSmoothed > 0.05) {
+      overspeedDrag = -(vFwd - topTarget) * effMass * 2.1;
+    }
+
+    longForce += rollResist + aeroDrag + overspeedDrag;
+    longAccelApplied = longForce / effMass;
+    const prevVFwd = vFwd;
+    vFwd += longAccelApplied * dt;
+    if (ctx.throttleSmoothed <= 0.05 && ctx.brakeSmoothed <= 0.05 && prevVFwd * vFwd < 0) {
+      vFwd = 0;
+    }
+    if (ctx.brakeSmoothed > 0.05 && prevVFwd > 0 && vFwd < 0) {
+      vFwd = 0;
+    }
+
+    // 5. Lateral Tire Physics, Steering & Real Rear-Slip Drifting
+    const dirSign = vFwd >= -0.4 ? 1 : -1;
+    const steerAngleActual = -ctx.steerSmoothed * maxSteerAngle * dirSign;
+
+    const effLatGrip = surfSpec.lateralGrip * gripBuffMul * (s.steerAssistTimer > 0 ? 1.25 : 1.0);
+    const frontLatGrip =
+      cfg.lateralTireGrip *
+      effLatGrip *
+      (1 - clamp(speedNorm * cfg.understeerFactor, 0, 0.35));
+    const rearLatGrip =
+      cfg.lateralTireGrip *
+      effLatGrip *
+      (drifting
+        ? cfg.driftRearGripFactor * (s.driftAssistTimer > 0 ? 1.35 : 1.0)
+        : 1 - clamp(speedNorm * cfg.oversteerFactor, 0, 0.2));
+
+    const speedTurnScale = clamp(Math.abs(vFwd) / 6.5, 0.25, 1.0);
+    const idealYawRate =
+      (Math.abs(vFwd) / Math.max(2.2, halfWheelbase * 2)) *
+      Math.tan(steerAngleActual) *
+      (drifting ? 1.28 : 1.06) *
+      speedTurnScale;
+
+    const yawDiff = idealYawRate - s.angularVelocity.y;
+    const yawResp = (drifting ? 9.5 : 13.5) * effLatGrip;
+    s.angularVelocity.y += yawDiff * (1 - Math.exp(-yawResp * dt));
+
+    if (s.stabilityTimer > 0) {
+      s.angularVelocity.y *= Math.exp(-6 * dt);
+    }
+
+    if (surfSpec.stabilityWobble > 0 && s.gripBoostTimer <= 0 && Math.abs(vFwd) > 7) {
+      s.angularVelocity.y +=
+        Math.sin(options.raceElapsedMs * 0.015) * surfSpec.stabilityWobble * 2.4 * dt;
+    }
+
+    if (drifting) {
+      if (nitroEnabled) s.nitro = Math.min(100, s.nitro + cfg.driftNitroChargeRate * dt);
+      const targetSlideVel =
+        -Math.sign(ctx.steerSmoothed) * clamp(Math.abs(vFwd) * 0.3, 2.5, 11.5);
+      vLat = lerp(vLat, targetSlideVel, 1 - Math.exp(-5.2 * dt));
+      vFwd *= Math.max(0.95, 1 - 0.16 * dt);
+    }
+
+    s.yaw = normalizeAngle(s.yaw + s.angularVelocity.y * dt);
+
+    const latDamping = (frontLatGrip * 0.45 + rearLatGrip * 0.55) * (drifting ? 3.2 : 8.8);
+    vLat *= Math.exp(-latDamping * dt);
+
+    const totalHoriz = Math.hypot(vFwd, vLat);
+    s.driftAngle = totalHoriz > 1.5 ? Math.atan2(vLat, Math.abs(vFwd)) : 0;
+    const maxDriftRad = (cfg.driftMaxAngleDeg * Math.PI) / 180;
+    if (drifting && Math.abs(s.driftAngle) > maxDriftRad) {
+      vLat = Math.sign(vLat) * Math.abs(vFwd) * Math.tan(maxDriftRad);
+      s.driftAngle = Math.sign(s.driftAngle) * maxDriftRad;
+    }
+    driftSlipScore = clamp(
+      Math.abs(s.driftAngle) / 0.55 + (ctx.brakeSmoothed * surfSpec.lateralGrip < 0.4 ? 0.3 : 0),
+      0,
+      1
     );
-
-    // Acceleration / Braking
-    if (throttle > 0) {
-      const boostAdd = canBoost ? 24 * nitroMul : 0;
-      const targetTop = maxSpeed + (canBoost ? 14 * nitroMul : 0);
-      if (vFwd < targetTop) {
-        vFwd += (accelRate * throttle + boostAdd) * dt;
-      }
-    } else if (throttle < 0) {
-      if (vFwd > 1.0) {
-        vFwd = Math.max(0, vFwd + throttle * brakeDecel * dt);
-      } else {
-        vFwd = Math.max(-reverseMax, vFwd + throttle * (accelRate * 0.65) * dt);
-      }
-    } else {
-      // Rolling drag
-      const drag = s.surfaceType === 'ice' ? 2.2 : 6.5;
-      if (Math.abs(vFwd) < drag * dt) vFwd = 0;
-      else vFwd -= Math.sign(vFwd) * drag * dt;
-    }
-
-    if (handbrake && !drifting) {
-      vFwd *= Math.max(0, 1 - 3.0 * dt);
-    }
-
-    // Lateral tire grip (lower during drift/oil/ice for fun slide!)
-    const latGrip = (drifting ? 3.2 : 11.5) * gripMultiplier;
-    vLat *= Math.max(0, 1 - latGrip * dt);
-
-    // Subtle oil wobble
-    if (s.surfaceType === 'oil' && Math.abs(vFwd) > 8) {
-      s.yaw = normalizeAngle(s.yaw + Math.sin(options.raceElapsedMs * 0.015) * 0.9 * dt);
-    }
   } else {
-    // Mid-air steering & slight pitch trim
-    s.yaw = normalizeAngle(s.yaw - steerInput * 1.15 * dt);
-    if (canBoost) {
-      vFwd += 8 * nitroMul * dt;
-    }
+    // Airborne physics (supports Glider Gate & Low-Gravity)
     ctx.airTimeSec += dt;
+    const airSteerAuthority = s.gliderTimer > 0 ? cfg.airYawControl * 1.9 : cfg.airYawControl;
+    const yawAirTarget = -ctx.steerSmoothed * airSteerAuthority;
+    s.angularVelocity.y = lerp(s.angularVelocity.y, yawAirTarget, 1 - Math.exp(-5.5 * dt));
+    s.yaw = normalizeAngle(s.yaw + s.angularVelocity.y * dt);
+
+    if (canBoost) {
+      vFwd += (cfg.nitroExtraForce / effMass) * 0.42 * nitroMul * dt;
+    }
+    if (s.gliderTimer > 0 && ctx.throttleSmoothed > 0.1 && vFwd < maxSpeed) {
+      vFwd += 8.0 * dt;
+    }
+    vFwd *= Math.exp(-cfg.airDragCoeff * dt);
+    vLat *= Math.exp(-cfg.airDragCoeff * 0.6 * dt);
+    s.driftAngle = Math.hypot(vFwd, vLat) > 1.5 ? Math.atan2(vLat, Math.abs(vFwd)) : 0;
+    driftSlipScore = 0;
   }
 
-  // Reconstruct horizontal velocity from updated yaw
+  s.tireSlip = lerp(s.tireSlip, driftSlipScore, 1 - Math.exp(-12 * dt));
+
   const nFwdX = Math.sin(s.yaw);
   const nFwdZ = Math.cos(s.yaw);
   const nRightX = Math.cos(s.yaw);
@@ -314,7 +1129,6 @@ export function stepVehiclePhysics(
   s.velocity.x = nFwdX * vFwd + nRightX * vLat;
   s.velocity.z = nFwdZ * vFwd + nRightZ * vLat;
 
-  // Apply conveyor & trap external forces
   if (ctx.onConveyor) {
     s.velocity.x += ctx.conveyorForce.x * dt;
     s.velocity.z += ctx.conveyorForce.z * dt;
@@ -326,10 +1140,10 @@ export function stepVehiclePhysics(
   ctx.externalForce.y = 0;
   ctx.externalForce.z = 0;
 
-  // Jump impulse when grounded (or brief coyote grace) with server-validated cooldown
-  const jumpForce = options.jumpForce ?? 9.2;
-  const jumpCooldownSec = options.jumpCooldownSec ?? 0.85;
-  if (wantJump && s.jumpCooldown <= 0 && (s.isGrounded || ctx.coyoteTimer > 0)) {
+  // 6. Jumping (Space) with coyote time + optional 1 Double Jump Station charge
+  const jumpForce = options.jumpForce ?? cfg.jumpImpulse;
+  const jumpCooldownSec = options.jumpCooldownSec ?? cfg.jumpCooldownSec;
+  if (wantJump && s.jumpCooldown <= 0 && (groundedNow || ctx.coyoteTimer > 0)) {
     s.velocity.y = Math.max(s.velocity.y, jumpForce);
     s.isGrounded = false;
     ctx.wasGrounded = false;
@@ -337,165 +1151,288 @@ export function stepVehiclePhysics(
     s.jumpCooldown = jumpCooldownSec;
     s.jumpAnimTimer = 0.25;
     s.jumpCount += 1;
+    s.wheelCompression[0] = 0.05;
+    s.wheelCompression[1] = 0.05;
+    ctx.events.push({ type: 'jump' });
+  } else if (wantJump && !groundedNow && s.extraAirJumps > 0 && s.jumpCooldown <= 0.35) {
+    s.extraAirJumps -= 1;
+    s.velocity.y = Math.max(s.velocity.y, jumpForce * 0.95);
+    s.jumpCooldown = 0.45;
+    s.jumpAnimTimer = 0.25;
+    s.jumpCount += 1;
     ctx.events.push({ type: 'jump' });
   }
 
-  // Gravity
-  const gravity = ctx.onAntiGrav ? -10.5 : -29.0;
-  s.velocity.y += gravity * dt;
-
-  // Cap extreme speeds
-  const horizSpeed = Math.hypot(s.velocity.x, s.velocity.z);
-  const absCap = 68;
-  if (horizSpeed > absCap) {
-    const scale = absCap / horizSpeed;
-    s.velocity.x *= scale;
-    s.velocity.z *= scale;
+  // Gravity & Glider/Bubble vertical suspension
+  if (s.bubbleTimer > 0) {
+    s.velocity.y = lerp(s.velocity.y, 4.2, 1 - Math.exp(-5 * dt));
+    s.velocity.x *= Math.exp(-1.5 * dt);
+    s.velocity.z *= Math.exp(-1.5 * dt);
+  } else {
+    const grav =
+      ctx.onAntiGrav || s.lowGravTimer > 0 ? cfg.antiGravGravity : cfg.gravity;
+    s.velocity.y += grav * dt;
+    if (s.gliderTimer > 0 && s.velocity.y < -5.5) {
+      s.velocity.y = lerp(s.velocity.y, -5.5, 1 - Math.exp(-8 * dt));
+    }
   }
-  s.speed = horizSpeed;
-  s.wheelSpin += vFwd * dt * 2.1;
 
-  // Integrate position
+  const horizSpeed = Math.hypot(s.velocity.x, s.velocity.z);
+  if (horizSpeed > cfg.absoluteSpeedCap) {
+    const sc = cfg.absoluteSpeedCap / horizSpeed;
+    s.velocity.x *= sc;
+    s.velocity.z *= sc;
+  }
+  s.speed = Math.hypot(s.velocity.x, s.velocity.z);
+  s.wheelSpin += vFwd * dt * (1 / Math.max(0.26, effWheelRadius));
+
+  // 7. Sub-stepped CCD Integration & Barriers
   const prevX = s.position.x;
   const prevY = s.position.y;
   const prevZ = s.position.z;
-  s.position.x += s.velocity.x * dt;
-  s.position.y += s.velocity.y * dt;
-  s.position.z += s.velocity.z * dt;
+  const stepDist = Math.hypot(s.velocity.x, s.velocity.y, s.velocity.z) * dt;
+  const subSteps = stepDist > 0.45 ? 2 : 1;
+  const subDt = dt / subSteps;
 
-  // Surface collision & ramp launch (rideHeight scaled to 65% vehicle dimensions)
-  const hit = queryTrackSurface(track, s.position.x, s.position.y, s.position.z, 2.0, 0.2);
-  const rideHeight = 0.36;
+  for (let sub = 0; sub < subSteps; sub++) {
+    s.position.x += s.velocity.x * subDt;
+    s.position.y += s.velocity.y * subDt;
+    s.position.z += s.velocity.z * subDt;
 
-  if (hit && s.position.y <= hit.surfaceY + rideHeight + 0.32 && s.velocity.y <= 5.5) {
-    const wasAir = !ctx.wasGrounded && ctx.airTimeSec > 0.22;
-    s.position.y = hit.surfaceY + rideHeight;
+    if (track.barriers && track.barriers.length > 0) {
+      const carRadius = 0.85 * scaleFactor;
+      for (const b of track.barriers) {
+        if (Math.abs(s.position.y - b.center.y) > b.halfY + 0.9) continue;
+        const cosR = Math.cos(-b.rotationY);
+        const sinR = Math.sin(-b.rotationY);
+        const dx = s.position.x - b.center.x;
+        const dz = s.position.z - b.center.z;
+        const lx = dx * cosR - dz * sinR;
+        const lz = dx * sinR + dz * cosR;
+        const penX = b.halfX + carRadius - Math.abs(lx);
+        const penZ = b.halfZ + carRadius - Math.abs(lz);
+        if (penX > 0 && penZ > 0) {
+          let nLocalX = 0;
+          let nLocalZ = 0;
+          let pen = 0;
+          if (penX < penZ) {
+            nLocalX = lx >= 0 ? 1 : -1;
+            pen = penX;
+          } else {
+            nLocalZ = lz >= 0 ? 1 : -1;
+            pen = penZ;
+          }
+          const sinP = Math.sin(b.rotationY);
+          const cosP = Math.cos(b.rotationY);
+          const nx = nLocalX * cosP + nLocalZ * sinP;
+          const nz = -nLocalX * sinP + nLocalZ * cosP;
 
-    // Slope vertical velocity transfer for smooth ramp climbs & launches!
-    const segSlopeSpeed =
-      s.velocity.x * hit.forward.x + s.velocity.z * hit.forward.z;
-    const slopeVelY = segSlopeSpeed * (hit.forward.y / Math.max(0.2, Math.hypot(hit.forward.x, hit.forward.z)));
+          s.position.x += nx * pen;
+          s.position.z += nz * pen;
 
-    if (s.velocity.y < slopeVelY) {
-      s.velocity.y = slopeVelY;
-    }
-
-    // Guardrail bounce on start/finish/flagged segments
-    if (hit.segment.guardRails && hit.edgeMargin < 0.7) {
-      const pushDir = hit.localX > 0 ? -1 : 1;
-      s.position.x += hit.right.x * pushDir * (0.75 - hit.edgeMargin);
-      s.position.z += hit.right.z * pushDir * (0.75 - hit.edgeMargin);
-      const latOut = s.velocity.x * hit.right.x + s.velocity.z * hit.right.z;
-      if (latOut * (-pushDir) > 0) {
-        s.velocity.x -= hit.right.x * latOut * 1.35;
-        s.velocity.z -= hit.right.z * latOut * 1.35;
+          const vn = s.velocity.x * nx + s.velocity.z * nz;
+          if (vn < 0) {
+            const tx = -nz;
+            const tz = nx;
+            const vt = s.velocity.x * tx + s.velocity.z * tz;
+            const vnAfter = -vn * cfg.collisionRestitution;
+            const vtAfter = vt * (1 - cfg.collisionFriction * 0.4);
+            s.velocity.x = nx * vnAfter + tx * vtAfter;
+            s.velocity.z = nz * vnAfter + tz * vtAfter;
+            s.angularVelocity.y += clamp(vt * 0.08, -2.5, 2.5);
+            const impact = clamp(-vn / 22, 0.15, 1.0);
+            if (impact > 0.2) ctx.events.push({ type: 'barrier_hit', intensity: impact });
+          }
+        }
       }
     }
+  }
 
-    // Visual pitch & roll align gently to track normal + weight transfer
-    const targetPitch = -Math.asin(clamp(hit.forward.y, -0.6, 0.6)) + (throttle * -0.05);
-    const targetRoll = (hit.segment.bankAngle ?? 0) + steerInput * clamp(vFwd / 30, 0, 1) * 0.08;
-    s.pitch = lerp(s.pitch, targetPitch, clamp(dt * 12, 0, 1));
-    s.roll = lerp(s.roll, targetRoll, clamp(dt * 10, 0, 1));
+  // 8. Surface Contact (Road, Solid Gadgets, Moving Platforms) & Checkpoints
+  centerProbe = sampleAllSurfaces(s.position.x, s.position.y, s.position.z, 2.2);
+  const effectiveSurfY =
+    centerProbe.source !== 'none'
+      ? centerProbe.surfaceY
+      : highestWheelSurfaceY > -Infinity
+      ? highestWheelSurfaceY
+      : -Infinity;
+
+  if (
+    centerProbe.source !== 'none' &&
+    s.position.y <= effectiveSurfY + rideHeight + 0.34 &&
+    s.velocity.y <= 5.5
+  ) {
+    const impactDownSpeed = Math.max(0, -s.velocity.y);
+    const wasAir = !ctx.wasGrounded && ctx.airTimeSec > 0.22;
+    s.position.y = effectiveSurfY + rideHeight;
+    s.position.x += centerProbe.carryX * dt;
+    s.position.z += centerProbe.carryZ * dt;
+
+    if (centerProbe.roadHit) {
+      const hit = centerProbe.roadHit;
+      const segSlopeSpeed = s.velocity.x * hit.forward.x + s.velocity.z * hit.forward.z;
+      const slopeVelY =
+        segSlopeSpeed * (hit.forward.y / Math.max(0.2, Math.hypot(hit.forward.x, hit.forward.z)));
+      if (s.velocity.y < slopeVelY) s.velocity.y = slopeVelY;
+
+      if (hit.segment.guardRails && hit.edgeMargin < 0.72) {
+        const pushDir = hit.localX > 0 ? -1 : 1;
+        s.position.x += hit.right.x * pushDir * (0.76 - hit.edgeMargin);
+        s.position.z += hit.right.z * pushDir * (0.76 - hit.edgeMargin);
+        const latOut = s.velocity.x * hit.right.x + s.velocity.z * hit.right.z;
+        if (latOut * -pushDir > 0) {
+          s.velocity.x -= hit.right.x * latOut * (1 + cfg.guardRailRestitution);
+          s.velocity.z -= hit.right.z * latOut * (1 + cfg.guardRailRestitution);
+          s.velocity.x *= 0.96;
+          s.velocity.z *= 0.96;
+        }
+      }
+
+      const slopePitch = -Math.asin(clamp(hit.forward.y, -0.65, 0.65));
+      const accelSquatPitch = clamp(-longAccelApplied * cfg.pitchTransferScale * 0.22, -0.09, 0.09);
+      const targetPitch = slopePitch + accelSquatPitch;
+      const avgBank = groundedCount > 0 ? bankAngleSum / groundedCount : hit.segment.bankAngle ?? 0;
+      const latG = s.angularVelocity.y * vFwd;
+      const cornerRoll = clamp(latG * cfg.rollTransferScale * 0.14 - antiRollTorqueX * 0.04, -0.14, 0.14);
+      s.pitch = lerp(s.pitch, targetPitch, 1 - Math.exp(-13 * dt));
+      s.roll = lerp(s.roll, avgBank + cornerRoll, 1 - Math.exp(-11 * dt));
+
+      if (hit.progress >= s.lapProgress - 0.12) {
+        s.lapProgress = Math.max(s.lapProgress, hit.progress);
+        ctx.lastValidProgress = s.lapProgress;
+      }
+
+      if (!s.finished && s.checkpointIndex < track.checkpoints.length) {
+        const nextCp = track.checkpoints[s.checkpointIndex];
+        const dCp = Math.hypot(
+          s.position.x - nextCp.position.x,
+          s.position.y - nextCp.position.y,
+          s.position.z - nextCp.position.z
+        );
+        if (dCp < Math.max(7.2, nextCp.width * 0.6)) {
+          s.checkpointIndex += 1;
+          ctx.respawnPos = { ...nextCp.position, y: nextCp.position.y + 0.55 };
+          ctx.respawnYaw = nextCp.yaw;
+          ctx.events.push({ type: 'checkpoint', index: s.checkpointIndex });
+        }
+      }
+
+      if (
+        !s.finished &&
+        hit.segment.kind === 'finish' &&
+        s.checkpointIndex >= track.checkpoints.length &&
+        hit.progress >= 0.9
+      ) {
+        s.finished = true;
+        s.lapProgress = 1.0;
+        s.finishTimeMs = Math.round(options.raceElapsedMs);
+        ctx.events.push({ type: 'finish', timeMs: s.finishTimeMs });
+      }
+    } else {
+      if (s.velocity.y < centerProbe.carryY) s.velocity.y = centerProbe.carryY;
+      s.pitch = lerp(s.pitch, 0, 1 - Math.exp(-10 * dt));
+      s.roll = lerp(s.roll, 0, 1 - Math.exp(-10 * dt));
+    }
 
     if (wasAir) {
       s.landAnimTimer = 0.22;
+      const landCompression = clamp(impactDownSpeed / 16, 0.25, 0.95);
+      for (let i = 0; i < 4; i++) {
+        s.wheelCompression[i] = Math.max(s.wheelCompression[i], landCompression);
+      }
       const isStunt = ctx.airTimeSec >= 0.9;
       if (isStunt && !s.finished) {
         s.stuntsCount += 1;
-        s.nitro = Math.min(100, s.nitro + 18);
+        if (nitroEnabled) s.nitro = Math.min(100, s.nitro + 18);
         ctx.events.push({ type: 'stunt', points: 5 });
       }
-      ctx.events.push({ type: 'landed', intensity: clamp(ctx.airTimeSec, 0.25, 2), stunt: isStunt });
+      ctx.events.push({
+        type: 'landed',
+        intensity: clamp(Math.max(ctx.airTimeSec, impactDownSpeed / 14), 0.25, 1.5),
+        stunt: isStunt,
+      });
     }
 
     s.isGrounded = true;
-    ctx.coyoteTimer = 0.1;
+    ctx.coyoteTimer = cfg.coyoteTimeSec;
     ctx.wasGrounded = true;
     ctx.airTimeSec = 0;
-
-    // Update lap progress monotonically-ish
-    if (hit.progress >= s.lapProgress - 0.12) {
-      s.lapProgress = Math.max(s.lapProgress, hit.progress);
-      ctx.lastValidProgress = s.lapProgress;
-    }
-
-    // Checkpoint progression
-    if (!s.finished && s.checkpointIndex < track.checkpoints.length) {
-      const nextCp = track.checkpoints[s.checkpointIndex];
-      const dCp = Math.hypot(
-        s.position.x - nextCp.position.x,
-        s.position.y - nextCp.position.y,
-        s.position.z - nextCp.position.z
-      );
-      if (dCp < Math.max(7.0, nextCp.width * 0.58)) {
-        s.checkpointIndex += 1;
-        ctx.respawnPos = { ...nextCp.position, y: nextCp.position.y + 0.7 };
-        ctx.respawnYaw = nextCp.yaw;
-        ctx.events.push({ type: 'checkpoint', index: s.checkpointIndex });
-      }
-    }
-
-    // Finish line detection (must pass all checkpoints or be on finish segment with progress > 0.94)
-    if (
-      !s.finished &&
-      hit.segment.kind === 'finish' &&
-      s.checkpointIndex >= track.checkpoints.length &&
-      hit.progress >= 0.92
-    ) {
-      s.finished = true;
-      s.lapProgress = 1.0;
-      s.finishTimeMs = Math.round(options.raceElapsedMs);
-      ctx.events.push({ type: 'finish', timeMs: s.finishTimeMs });
-    }
   } else {
-    // Airborne!
-    // Give small launch kick when leaving a ramp lip
     if (ctx.wasGrounded) {
       const prevHit = queryTrackSurface(track, prevX, prevY, prevZ, 2.2, 0.35);
-      if (prevHit && prevHit.segment.kind === 'ramp' && horizSpeed > 14) {
+      if (prevHit && prevHit.segment.kind === 'ramp' && horizSpeed > 11) {
         s.velocity.y = Math.max(s.velocity.y, horizSpeed * 0.36 + 3.5);
       }
     }
     s.isGrounded = false;
     ctx.wasGrounded = false;
-    s.pitch = lerp(s.pitch, clamp(-s.velocity.y * 0.03, -0.35, 0.35), clamp(dt * 4, 0, 1));
-    s.roll = lerp(s.roll, steerInput * 0.15, clamp(dt * 4, 0, 1));
+    const airPitchTarget = clamp(-s.velocity.y * 0.026 + rawThrottleCmd * -0.08, -0.35, 0.35);
+    const airRollTarget = clamp(ctx.steerSmoothed * 0.14, -0.25, 0.25);
+    s.pitch = lerp(s.pitch, airPitchTarget, 1 - Math.exp(-5 * dt));
+    s.roll = lerp(s.roll, airRollTarget, 1 - Math.exp(-5 * dt));
   }
 
-  // Fall off the track check
+  if (Math.abs(s.pitch) > 0.7 || Math.abs(s.roll) > 0.7) {
+    s.pitch = lerp(s.pitch, 0, 1 - Math.exp(-cfg.flipRecoveryRate * dt));
+    s.roll = lerp(s.roll, 0, 1 - Math.exp(-cfg.flipRecoveryRate * dt));
+  }
+
+  // Authoritative out-of-bounds void check -> triggers respawn limit & causal fall attribution
   if (s.position.y < track.fallLimitY && !s.finished) {
-    s.fallsCount += 1;
-    s.respawnTimer = options.respawnPenaltySec ?? 1.4;
-    s.velocity = { x: 0, y: 0, z: 0 };
-    ctx.events.push({ type: 'fall' });
+    handleVehicleFallOut(ctx, options, false);
   }
 
-  // Clear one-tick surface flags for next frame's trap pass
   ctx.onOil = false;
   ctx.onIce = false;
+  ctx.onSlime = false;
   ctx.onConveyor = false;
   ctx.onAntiGrav = false;
 }
 
 /**
- * Resolves arcade elastic bumper collisions between all active vehicles.
+ * Resolves physical momentum-conserving collisions with friction, restitution,
+ * side-impact yaw torque, and causal attribution tracking between active vehicles.
  */
 export function resolveVehicleCollisions(
   contexts: VehicleSimContext[],
-  enabled: boolean
+  enabled: boolean,
+  elapsedMs = 0
 ): void {
   if (!enabled || contexts.length < 2) return;
 
   for (let i = 0; i < contexts.length; i++) {
     const a = contexts[i];
-    if (a.state.respawnTimer > 0 || a.state.finished) continue;
-    const radA = a.state.activePowerUpEffect === 'giant' ? 1.38 : a.state.activePowerUpEffect === 'shrink' ? 0.62 : 0.95;
+    if (
+      a.state.respawnTimer > 0 ||
+      a.state.finished ||
+      a.state.eliminated ||
+      a.state.ghostTimer > 0
+    ) {
+      continue;
+    }
+    const radA =
+      a.state.activePowerUpEffect === 'giant'
+        ? 1.38
+        : a.state.activePowerUpEffect === 'shrink'
+        ? 0.62
+        : 0.95;
 
     for (let j = i + 1; j < contexts.length; j++) {
       const b = contexts[j];
-      if (b.state.respawnTimer > 0 || b.state.finished) continue;
-      const radB = b.state.activePowerUpEffect === 'giant' ? 1.38 : b.state.activePowerUpEffect === 'shrink' ? 0.62 : 0.95;
+      if (
+        b.state.respawnTimer > 0 ||
+        b.state.finished ||
+        b.state.eliminated ||
+        b.state.ghostTimer > 0
+      ) {
+        continue;
+      }
+      const radB =
+        b.state.activePowerUpEffect === 'giant'
+          ? 1.38
+          : b.state.activePowerUpEffect === 'shrink'
+          ? 0.62
+          : 0.95;
 
       const dx = b.state.position.x - a.state.position.x;
       const dy = b.state.position.y - a.state.position.y;
@@ -509,8 +1446,18 @@ export function resolveVehicleCollisions(
         const nz = dz / dist;
         const overlap = minDist - dist;
 
-        const massA = a.state.activePowerUpEffect === 'giant' ? 2.4 : a.state.activePowerUpEffect === 'shrink' ? 0.6 : 1.0;
-        const massB = b.state.activePowerUpEffect === 'giant' ? 2.4 : b.state.activePowerUpEffect === 'shrink' ? 0.6 : 1.0;
+        const massA =
+          a.state.activePowerUpEffect === 'giant'
+            ? 2.2
+            : a.state.activePowerUpEffect === 'shrink'
+            ? 0.65
+            : 1.0;
+        const massB =
+          b.state.activePowerUpEffect === 'giant'
+            ? 2.2
+            : b.state.activePowerUpEffect === 'shrink'
+            ? 0.65
+            : 1.0;
         const totalMass = massA + massB;
 
         a.state.position.x -= nx * overlap * (massB / totalMass);
@@ -522,32 +1469,55 @@ export function resolveVehicleCollisions(
         const relVz = b.state.velocity.z - a.state.velocity.z;
         const sepVel = relVx * nx + relVz * nz;
         if (sepVel < 0) {
-          const restitution = 1.25;
+          const restitution = 0.45;
           const jImpulse = (-(1 + restitution) * sepVel) / (1 / massA + 1 / massB);
           a.state.velocity.x -= (jImpulse / massA) * nx;
           a.state.velocity.z -= (jImpulse / massA) * nz;
           b.state.velocity.x += (jImpulse / massB) * nx;
           b.state.velocity.z += (jImpulse / massB) * nz;
 
+          const tx = -nz;
+          const tz = nx;
+          const tangVel = relVx * tx + relVz * tz;
+          const jt = clamp((-tangVel * 0.22) / (1 / massA + 1 / massB), -6, 6);
+          a.state.velocity.x -= (jt / massA) * tx;
+          a.state.velocity.z -= (jt / massA) * tz;
+          b.state.velocity.x += (jt / massB) * tx;
+          b.state.velocity.z += (jt / massB) * tz;
+
+          const spinKick = clamp((tangVel * 0.06) / totalMass, -1.6, 1.6);
+          a.state.angularVelocity.y += spinKick;
+          b.state.angularVelocity.y -= spinKick;
+
           const intensity = clamp(-sepVel / 18, 0.15, 1.0);
           a.events.push({ type: 'collision', intensity, otherId: b.playerId });
           b.events.push({ type: 'collision', intensity, otherId: a.playerId });
+
+          if (intensity > 0.2) {
+            a.lastVehicleHit = {
+              attackerId: b.playerId,
+              attackerName: b.playerName ?? 'Rival',
+              atMs: elapsedMs,
+            };
+            b.lastVehicleHit = {
+              attackerId: a.playerId,
+              attackerName: a.playerName ?? 'Rival',
+              atMs: elapsedMs,
+            };
+          }
         }
       }
     }
   }
 }
 
-/**
- * Activates a held power-up on a vehicle.
- */
 export function activateVehiclePowerUp(
   ctx: VehicleSimContext,
   allContexts: VehicleSimContext[],
   dropPocketOil?: (pos: Vec3, ownerId: string) => void
 ): PowerUpId | null {
   const pid = ctx.state.activePowerUp;
-  if (!pid || ctx.state.finished || ctx.state.respawnTimer > 0) return null;
+  if (!pid || ctx.state.finished || ctx.state.respawnTimer > 0 || ctx.state.eliminated) return null;
 
   ctx.state.activePowerUp = null;
   switch (pid) {
@@ -581,7 +1551,7 @@ export function activateVehiclePowerUp(
       break;
     case 'shockwave': {
       for (const other of allContexts) {
-        if (other.playerId === ctx.playerId || other.state.finished) continue;
+        if (other.playerId === ctx.playerId || other.state.finished || other.state.eliminated) continue;
         const dx = other.state.position.x - ctx.state.position.x;
         const dz = other.state.position.z - ctx.state.position.z;
         const d = Math.hypot(dx, dz);
@@ -595,6 +1565,11 @@ export function activateVehiclePowerUp(
           other.state.velocity.x += (dx / d) * force;
           other.state.velocity.z += (dz / d) * force;
           other.state.velocity.y += 5.5;
+          other.lastVehicleHit = {
+            attackerId: ctx.playerId,
+            attackerName: ctx.playerName ?? 'Rival',
+            atMs: Date.now(),
+          };
         }
       }
       break;

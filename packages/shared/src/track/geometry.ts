@@ -133,6 +133,60 @@ function querySplineSurface(
   return best;
 }
 
+function applyExtraTrackFeatures(track: TrackDefinition, hit: SurfaceHit | null, x: number, z: number): SurfaceHit | null {
+  if (!hit) return null;
+
+  // Apply surface zones (ice, oil, grass, sand, metal, asphalt)
+  if (track.surfaceZones && track.surfaceZones.length > 0) {
+    for (const zone of track.surfaceZones) {
+      const rot = zone.rotationY ?? 0;
+      const cosR = Math.cos(-rot);
+      const sinR = Math.sin(-rot);
+      const dx = x - zone.center.x;
+      const dz = z - zone.center.z;
+      const lx = dx * cosR - dz * sinR;
+      const lz = dx * sinR + dz * cosR;
+      if (Math.abs(lx) <= zone.halfX && Math.abs(lz) <= zone.halfZ) {
+        hit.surfaceOverride = zone.surface;
+        break;
+      }
+    }
+  }
+
+  // Apply sinusoidal speed bumps so suspension compresses & rebounds naturally over them
+  if (track.speedBumps && track.speedBumps.length > 0) {
+    for (const bump of track.speedBumps) {
+      const rot = bump.rotationY;
+      const cosR = Math.cos(-rot);
+      const sinR = Math.sin(-rot);
+      const dx = x - bump.center.x;
+      const dz = z - bump.center.z;
+      const lx = dx * cosR - dz * sinR;
+      const lz = dx * sinR + dz * cosR;
+      const halfW = bump.width * 0.5;
+      const halfL = bump.length * 0.5;
+      if (Math.abs(lx) <= halfW && Math.abs(lz) <= halfL) {
+        const u = (lz + halfL) / Math.max(0.01, bump.length); // 0..1 across bump length
+        const s = Math.sin(u * Math.PI);
+        const hOffset = bump.height * s * s;
+        // Derivative dh/dlz = height * 2*sin(pi*u)*cos(pi*u) * pi/length
+        const dhdlz = bump.height * Math.sin(2 * u * Math.PI) * (Math.PI / Math.max(0.01, bump.length));
+        hit.surfaceY += hOffset;
+        // Tilt normal along bump direction
+        const sinRot = Math.sin(rot);
+        const cosRot = Math.cos(rot);
+        hit.normal = normalizeVec3({
+          x: hit.normal.x - sinRot * dhdlz * 0.85,
+          y: hit.normal.y,
+          z: hit.normal.z - cosRot * dhdlz * 0.85,
+        });
+      }
+    }
+  }
+
+  return hit;
+}
+
 /**
  * Evaluates whether point (x, y, z) lies over/on a track surface (smooth spline quad strips
  * when track.samples is present, or fallback legacy segments) and returns the best match.
@@ -146,14 +200,19 @@ export function queryTrackSurface(
   marginPad = 0.25
 ): SurfaceHit | null {
   if (track.samples && track.samples.length >= 2) {
-    return querySplineSurface(
-      track.samples,
-      track.segments,
+    return applyExtraTrackFeatures(
+      track,
+      querySplineSurface(
+        track.samples,
+        track.segments,
+        x,
+        y,
+        z,
+        maxStepUp,
+        marginPad
+      ),
       x,
-      y,
-      z,
-      maxStepUp,
-      marginPad
+      z
     );
   }
 
@@ -228,7 +287,7 @@ export function queryTrackSurface(
     }
   }
 
-  return best;
+  return applyExtraTrackFeatures(track, best, x, z);
 }
 
 /**
@@ -332,6 +391,33 @@ export function getStartGridTransform(
 }
 
 /**
+ * Computes total primary centerline length in meters from track samples or segments.
+ */
+export function computeTrackRouteLength(track: Pick<TrackDefinition, 'samples' | 'segments'>): number {
+  const primarySamples = track.samples?.filter((s) => !s.isAlternate) ?? [];
+  if (primarySamples.length >= 2) {
+    let total = 0;
+    for (let i = 1; i < primarySamples.length; i++) {
+      const a = primarySamples[i - 1];
+      const b = primarySamples[i];
+      if (a.ribbonId !== b.ribbonId) continue;
+      total += Math.hypot(
+        b.position.x - a.position.x,
+        b.position.y - a.position.y,
+        b.position.z - a.position.z
+      );
+    }
+    return Math.round(total);
+  }
+  let total = 0;
+  for (const seg of track.segments ?? []) {
+    if (seg.isAlternate) continue;
+    total += Math.hypot(seg.end.x - seg.start.x, seg.end.z - seg.start.z);
+  }
+  return Math.round(total);
+}
+
+/**
  * Validates whether a custom or built-in track definition is playable.
  * Automatically compiles ribbons into samples/segments if needed.
  */
@@ -343,6 +429,9 @@ export function validateTrackDefinition(track: TrackDefinition): {
     const compiled = compileTrackRibbons(track.ribbons);
     track.samples = compiled.samples;
     track.segments = compiled.segments;
+  }
+  if (!track.routeLengthMeters) {
+    track.routeLengthMeters = computeTrackRouteLength(track);
   }
 
   if (!track.segments || track.segments.length < 2) {

@@ -53,6 +53,7 @@ export class InputManager {
   onHorn?: () => void;
   onPause?: () => void;
   onScoreboardToggle?: (show: boolean) => void;
+  onDebugToggle?: () => void;
   onBuildRotate?: (dir: number) => void;
   onBuildUndo?: () => void;
   onBuildRedo?: () => void;
@@ -92,12 +93,16 @@ export class InputManager {
     if (this.isTypingInInput(e)) return;
 
     if (this.gameplayActive || this.buildingActive) {
-      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) {
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab', 'F3'].includes(e.code)) {
         e.preventDefault();
       }
     }
 
     if (!e.repeat) {
+      if (e.code === 'F3') {
+        e.preventDefault();
+        this.onDebugToggle?.();
+      }
       if (e.code === 'Escape') this.onPause?.();
       if (this.gameplayActive) {
         if (e.code === this.bindings.jump) this.jumpPressed = true;

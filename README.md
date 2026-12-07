@@ -25,11 +25,14 @@ bash scripts/update.sh
 
 ## Project Overview
 
-- **5-Phase Party Loop:** Trap Building (30s) → `3 - 2 - 1 - GO!` Countdown → Racing → Round Results → Next Round (with persistent traps).
-- **Smooth Catmull-Rom Spline Tracks:** Continuous curved roads, banked turns, smooth elevation ramps, striped curbs, guardrails, and matching spline-based physics collisions across **Sky Islands**, **Candy Chaos**, and **Lava Factory** (plus a **Map Editor**).
-- **Agile Cartoon Vehicles:** 12 customizable cartoon vehicles scaled cleanly to 65% road proportions with jumping (`Space`), drifting (`Left Ctrl`), nitro (`Left Shift`), and mystery-box power-ups.
-- **20 Unique Traps & Track Fairness Validator:** Server-authoritative placement validator protecting Start/Finish/Checkpoints/Ramps, ensuring navigable lanes and crossing windows, preventing portal loops, and auto-clearing problematic traps if nobody finishes.
-- **Real Online Multiplayer (2–16 Players):** Authoritative 60 Hz server simulation, 20 Hz snapshots, client-side prediction & reconciliation, invite codes, shareable `?join=CODE` links, map voting, spectator mode, chat, and optional `[BOT]` AI drivers.
+- **Party Draft & 6-Phase Party Loop:** Shared **3×3 Competitive / Turn-Based Draft** (4 Traps + 4 Helpful Gadgets + 1 Universal Eraser) → Course Building → `3 - 2 - 1 - GO!` Countdown → Racing → Round Results → Next Round (plus Free Build, Classic Trap Race, Classic Race, Extreme Deathrun, Time Trial, and Unlimited Sandbox Practice).
+- **9 Suspended Floating Arenas:** All 9 official maps float above a bottomless void with smooth Catmull-Rom spline curves, banked corners, moving platforms, tunnels, bounce pads, low-gravity zones, and conveyor strips:
+  - **Small (3):** Sky Playground (`sky_islands`), Mini Town (`mini_town`), Candy Rush (`candy_chaos`)
+  - **Medium (3):** Pirate Bay (`pirate_bay`), Frosty Peaks (`frosty_peaks`), Crazy Factory (`lava_factory`)
+  - **Large (3):** Neon Highway (`neon_highway`), Toy Room Adventure (`toy_room`), Cosmic Chaos (`cosmic_chaos`)
+- **40 Traps + 40 Helpful Gadgets + Universal Eraser (81 Items):** Server-authoritative placement & fairness validator, animated 3D preview modal (`👁 Preview`), and Universal Eraser capable of deleting both your own and opponent traps/gadgets.
+- **Host Speed & Survival Controls:** Host-configurable Maximum Speed (`30–180 km/h`, default `80 km/h`, presets `50 / 80 / 120 / 160`), Boosted Speed cap, Per-Round Respawn Limit (`0–10`, default `3`, presets `0 / 1 / 3 / 10`), Elimination → 4-mode Spectator Cam (`Follow`, `Free Cam`, `Cinematic`, `Overhead`), Saved Room Presets, Causal Death/Fall Attribution, Cinematic Void Falls, and Mouse-Wheel Chase Camera Zoom.
+- **Real Online Multiplayer (2–16 Players):** Authoritative 60 Hz server simulation, 20 Hz snapshots, client-side prediction & reconciliation, invite codes, shareable `?join=CODE` links, map voting, chat, and optional `[BOT]` AI drivers.
 
 ---
 
@@ -228,27 +231,33 @@ bash scripts/start.sh
 
 ## Game Controls
 
-### Driving
+### Driving & Camera
 - **W / Up Arrow:** Accelerate
 - **S / Down Arrow:** Brake / Reverse
 - **A / D or Left / Right Arrow:** Steer
-- **Space:** Jump
+- **Space:** Jump (or Skip Cinematic Fall)
 - **Left Ctrl:** Handbrake / Drift (charges Nitro!)
 - **Left Shift:** Nitro Boost
 - **E:** Use Mystery Power-Up
-- **R:** Reset Vehicle to Checkpoint
+- **R:** Reset Vehicle to Checkpoint (uses 1 respawn in timed matches)
 - **C:** Cycle Camera (`chase`, `close`, `wide`, `cinematic`)
+- **Mouse Wheel:** Smoothly zoom Chase Camera distance in/out (persisted)
 - **H:** Horn
 - **Tab:** Scoreboard Overlay
+- **F3:** Toggle Developer Physics Debug & Telemetry Overlay
 - **Esc:** Pause Menu
 
-### Trap Building
-- **Left Click:** Place Trap on Track (or select owned trap)
+### Spectator Mode (When Eliminated or Joining as Spectator)
+- **Modes:** `Follow`, `Free Cam`, `Cinematic`, `Overhead`
+- **Free Cam Flight:** `WASD` + `Space` (Up) + `Ctrl/C` (Down) + `Shift` (Fast) + Left/Right Drag Look
+
+### Trap, Gadget & Eraser Building
+- **Left Click:** Place selected Trap/Gadget or Erase hovered item with the Universal Eraser
 - **Right Drag:** Orbit Camera
 - **Mouse Wheel:** Zoom
 - **WASD / Arrows / Middle Drag:** Pan Camera
-- **Q / E:** Rotate Trap
-- **Delete:** Remove Selected Owned Trap
+- **Q / E:** Rotate Trap / Gadget
+- **Delete:** Remove Selected Owned Trap / Gadget
 - **Ctrl+Z / Ctrl+Y:** Undo / Redo
 
 ---
