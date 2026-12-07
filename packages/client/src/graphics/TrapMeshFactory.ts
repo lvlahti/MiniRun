@@ -1,0 +1,549 @@
+import * as THREE from 'three';
+import { TRAP_REGISTRY, TrapDynamicState, TrapId } from '@rouzrun/shared';
+import { getChevronTexture, getHazardStripeTexture } from './Textures.js';
+
+export interface TrapVisualRig {
+  root: THREE.Group;
+  movingPart?: THREE.Object3D;
+  secondaryPart?: THREE.Object3D;
+  projectileMesh?: THREE.Object3D;
+  warningMat?: THREE.MeshBasicMaterial;
+  dangerRing: THREE.Mesh;
+  ownerRing: THREE.Mesh;
+  trajectoryLine?: THREE.Line;
+}
+
+function mat(color: string | number, roughness = 0.45, metalness = 0.1): THREE.MeshStandardMaterial {
+  return new THREE.MeshStandardMaterial({ color, roughness, metalness });
+}
+
+export function createTrapVisual(
+  trapId: TrapId,
+  ownerColor = '#ffca28',
+  options?: { isGhost?: boolean; showGuides?: boolean }
+): TrapVisualRig {
+  const def = TRAP_REGISTRY[trapId];
+  const root = new THREE.Group();
+  let movingPart: THREE.Object3D | undefined;
+  let secondaryPart: THREE.Object3D | undefined;
+  let projectileMesh: THREE.Object3D | undefined;
+  let warningMat: THREE.MeshBasicMaterial | undefined;
+  let trajectoryLine: THREE.Line | undefined;
+
+  const baseMat = mat('#334155', 0.6, 0.2);
+  const hazardMat = new THREE.MeshStandardMaterial({
+    map: getHazardStripeTexture(),
+    roughness: 0.5,
+  });
+
+  switch (trapId) {
+    case 'rotating_hammer': {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.65, 2.2, 12), baseMat);
+      post.position.y = 1.1;
+      post.castShadow = true;
+      const armPivot = new THREE.Group();
+      armPivot.position.y = 1.65;
+      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 3.2, 10), mat('#cbd5e1', 0.3, 0.5));
+      shaft.rotation.x = Math.PI / 2;
+      shaft.position.z = 1.6;
+      const head = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 1.8, 14), mat('#ff3d00'));
+      head.rotation.z = Math.PI / 2;
+      head.position.z = 3.2;
+      head.castShadow = true;
+      armPivot.add(shaft, head);
+      movingPart = armPivot;
+      root.add(post, armPivot);
+      break;
+    }
+
+    case 'spinning_blade': {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.18, 0.7), hazardMat);
+      rail.position.y = 0.1;
+      const bladeGroup = new THREE.Group();
+      bladeGroup.position.y = 0.85;
+      const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 0.16, 16), mat('#e2e8f0', 0.2, 0.7));
+      disc.rotation.x = Math.PI / 2;
+      const center = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.28, 12), mat('#ff5722'));
+      center.rotation.x = Math.PI / 2;
+      bladeGroup.add(disc, center);
+      for (let i = 0; i < 8; i++) {
+        const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.42, 4), mat('#ff5722'));
+        const a = (i / 8) * Math.PI * 2;
+        tooth.position.set(Math.cos(a) * 1.22, Math.sin(a) * 1.22, 0);
+        tooth.rotation.z = a - Math.PI / 2;
+        bladeGroup.add(tooth);
+      }
+      movingPart = bladeGroup;
+      root.add(rail, bladeGroup);
+      break;
+    }
+
+    case 'wrecking_ball': {
+      const pillarL = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.32, 6.2, 10), hazardMat);
+      pillarL.position.set(-4.0, 3.1, 0);
+      const pillarR = pillarL.clone();
+      pillarR.position.x = 4.0;
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(8.5, 0.45, 0.45), hazardMat);
+      beam.position.set(0, 6.2, 0);
+      const pendulum = new THREE.Group();
+      pendulum.position.set(0, 6.2, 0);
+      const chain = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 4.4, 8), mat('#94a3b8', 0.4, 0.6));
+      chain.position.y = -2.2;
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(1.25, 16, 14), mat('#ffb300', 0.3, 0.4));
+      ball.position.y = -4.6;
+      ball.castShadow = true;
+      pendulum.add(chain, ball);
+      movingPart = pendulum;
+      root.add(pillarL, pillarR, beam, pendulum);
+      break;
+    }
+
+    case 'hydraulic_crusher': {
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.2, 4.6), hazardMat);
+      pad.position.y = 0.1;
+      for (const [px, pz] of [[-2.1, -2.1], [2.1, -2.1], [-2.1, 2.1], [2.1, 2.1]]) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 4.8, 8), baseMat);
+        col.position.set(px, 2.4, pz);
+        root.add(col);
+      }
+      const head = new THREE.Group();
+      head.position.y = 3.8;
+      const block = new THREE.Mesh(new THREE.BoxGeometry(4.1, 1.1, 4.1), mat('#ab47bc'));
+      block.castShadow = true;
+      const face = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.25, 3.9), hazardMat);
+      face.position.y = -0.55;
+      head.add(block, face);
+      movingPart = head;
+      root.add(pad, head);
+      break;
+    }
+
+    case 'laser_barrier': {
+      const emitter = new THREE.Group();
+      emitter.position.y = 0.2;
+      const pL = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.35, 2.4, 10), baseMat);
+      pL.position.set(-1.6, 1.2, 0);
+      const pR = pL.clone();
+      pR.position.x = 1.6;
+      warningMat = new THREE.MeshBasicMaterial({ color: '#00e5ff', transparent: true, opacity: 0.9 });
+      const beam1 = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 3.2, 10), warningMat);
+      beam1.rotation.z = Math.PI / 2;
+      beam1.position.y = 0.9;
+      const beam2 = beam1.clone();
+      beam2.position.y = 1.7;
+      emitter.add(pL, pR, beam1, beam2);
+      movingPart = emitter;
+      root.add(emitter);
+      break;
+    }
+
+    case 'wind_fan': {
+      const stand = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.3, 1.2), baseMat);
+      stand.position.y = 0.15;
+      const shroud = new THREE.Mesh(new THREE.TorusGeometry(1.3, 0.2, 10, 20), mat('#0288d1'));
+      shroud.position.y = 1.55;
+      const blades = new THREE.Group();
+      blades.position.y = 1.55;
+      for (let i = 0; i < 4; i++) {
+        const b = new THREE.Mesh(new THREE.BoxGeometry(0.32, 1.15, 0.08), mat('#e0f7fa'));
+        b.rotation.z = (i * Math.PI) / 2;
+        blades.add(b);
+      }
+      movingPart = blades;
+      root.add(stand, shroud, blades);
+      break;
+    }
+
+    case 'spring_launcher': {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 2.1, 0.25, 18), baseMat);
+      base.position.y = 0.12;
+      const padGroup = new THREE.Group();
+      padGroup.position.y = 0.45;
+      const spring = new THREE.Mesh(new THREE.TorusGeometry(0.9, 0.18, 8, 16), mat('#cbd5e1', 0.3, 0.6));
+      spring.rotation.x = Math.PI / 2;
+      spring.position.y = -0.15;
+      const topPad = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 1.75, 0.28, 18), mat('#ffca28'));
+      topPad.position.y = 0.18;
+      padGroup.add(spring, topPad);
+      movingPart = padGroup;
+      root.add(base, padGroup);
+      break;
+    }
+
+    case 'collapsing_platform': {
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.2, 5.2), hazardMat);
+      frame.position.y = 0.06;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.28, 4.8), mat('#ffa726'));
+      deck.position.y = 0.22;
+      movingPart = deck;
+      root.add(frame, deck);
+      break;
+    }
+
+    case 'oil_spill': {
+      const puddle = new THREE.Mesh(
+        new THREE.CircleGeometry(3.1, 22),
+        new THREE.MeshStandardMaterial({ color: '#1e1b4b', roughness: 0.08, metalness: 0.6 })
+      );
+      puddle.rotation.x = -Math.PI / 2;
+      puddle.position.y = 0.08;
+      const rim = new THREE.Mesh(
+        new THREE.RingGeometry(2.4, 3.15, 22),
+        new THREE.MeshBasicMaterial({ color: '#6366f1', transparent: true, opacity: 0.45 })
+      );
+      rim.rotation.x = -Math.PI / 2;
+      rim.position.y = 0.09;
+      root.add(puddle, rim);
+      break;
+    }
+
+    case 'ice_generator': {
+      const ice = new THREE.Mesh(
+        new THREE.BoxGeometry(6.0, 0.14, 6.4),
+        new THREE.MeshStandardMaterial({ color: '#80deea', roughness: 0.05, metalness: 0.25, transparent: true, opacity: 0.85 })
+      );
+      ice.position.y = 0.09;
+      const emitter = new THREE.Mesh(new THREE.ConeGeometry(0.6, 1.4, 6), mat('#00bcd4'));
+      emitter.position.set(-2.6, 0.7, 0);
+      root.add(ice, emitter);
+      break;
+    }
+
+    case 'rolling_boulder': {
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(2.2, 0.35, 10, 18, Math.PI), mat('#8d6e63'));
+      arch.position.y = 0.2;
+      const boulder = new THREE.Mesh(new THREE.DodecahedronGeometry(1.45, 1), mat('#795548', 0.8, 0.05));
+      boulder.position.y = 1.5;
+      boulder.castShadow = true;
+      projectileMesh = boulder;
+      root.add(arch, boulder);
+      break;
+    }
+
+    case 'boxing_glove': {
+      const box = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.5, 1.8), baseMat);
+      box.position.y = 0.75;
+      const armGroup = new THREE.Group();
+      armGroup.position.set(0, 1.1, 0);
+      const spring = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 1.4, 10), mat('#e2e8f0'));
+      spring.rotation.x = Math.PI / 2;
+      spring.position.z = 0.7;
+      const glove = new THREE.Mesh(new THREE.SphereGeometry(0.85, 14, 12), mat('#e53935'));
+      glove.scale.set(1, 0.95, 1.25);
+      glove.position.z = 1.5;
+      glove.castShadow = true;
+      armGroup.add(spring, glove);
+      movingPart = armGroup;
+      root.add(box, armGroup);
+      break;
+    }
+
+    case 'magnetic_pull': {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.7, 0.3, 16), baseMat);
+      base.position.y = 0.15;
+      const magnet = new THREE.Group();
+      magnet.position.y = 1.6;
+      const uShape = new THREE.Mesh(new THREE.TorusGeometry(1.0, 0.32, 10, 18, Math.PI), mat('#ec407a'));
+      uShape.rotation.z = Math.PI;
+      const tipL = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.5, 0.65), mat('#e2e8f0'));
+      tipL.position.set(-1.0, 0.2, 0);
+      const tipR = tipL.clone();
+      tipR.position.x = 1.0;
+      magnet.add(uShape, tipL, tipR);
+      movingPart = magnet;
+      root.add(base, magnet);
+      break;
+    }
+
+    case 'moving_wall': {
+      const trackBar = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.16, 0.8), hazardMat);
+      trackBar.position.y = 0.08;
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.2, 1.1), mat('#ffee58'));
+      wall.position.y = 1.2;
+      wall.castShadow = true;
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.45, 1.15), hazardMat);
+      wall.add(stripe);
+      movingPart = wall;
+      root.add(trackBar, wall);
+      break;
+    }
+
+    case 'rotating_road': {
+      const disc = new THREE.Group();
+      disc.position.y = 0.12;
+      const plate = new THREE.Mesh(
+        new THREE.CylinderGeometry(3.6, 3.6, 0.2, 24),
+        new THREE.MeshStandardMaterial({ color: '#26a69a', roughness: 0.4 })
+      );
+      const arrow = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.24, 0.8), mat('#fff59d'));
+      const arrow2 = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.24, 5.8), mat('#fff59d'));
+      disc.add(plate, arrow, arrow2);
+      movingPart = disc;
+      root.add(disc);
+      break;
+    }
+
+    case 'reverse_conveyor': {
+      const beltTex = getChevronTexture('#ef5350', '#fff59d');
+      beltTex.repeat.set(1, 2);
+      const belt = new THREE.Mesh(
+        new THREE.BoxGeometry(5.0, 0.18, 6.6),
+        new THREE.MeshStandardMaterial({ map: beltTex, roughness: 0.6 })
+      );
+      belt.position.y = 0.11;
+      root.add(belt);
+      break;
+    }
+
+    case 'anti_gravity': {
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(2.9, 0.22, 10, 24),
+        new THREE.MeshBasicMaterial({ color: '#b388ff' })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.2;
+      const dome = new THREE.Mesh(
+        new THREE.SphereGeometry(2.9, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2),
+        new THREE.MeshBasicMaterial({ color: '#7e57c2', transparent: true, opacity: 0.22 })
+      );
+      movingPart = dome;
+      root.add(ring, dome);
+      break;
+    }
+
+    case 'explosive_mine': {
+      const body = new THREE.Mesh(new THREE.SphereGeometry(0.85, 14, 12), mat('#263238'));
+      body.scale.set(1.2, 0.65, 1.2);
+      body.position.y = 0.45;
+      warningMat = new THREE.MeshBasicMaterial({ color: '#ff3d00' });
+      const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), warningMat);
+      beacon.position.y = 0.98;
+      for (let i = 0; i < 6; i++) {
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.4, 8), mat('#ff5252'));
+        const a = (i / 6) * Math.PI * 2;
+        spike.position.set(Math.cos(a) * 0.9, 0.55, Math.sin(a) * 0.9);
+        spike.rotation.z = -Math.cos(a) * 1.1;
+        spike.rotation.x = Math.sin(a) * 1.1;
+        root.add(spike);
+      }
+      movingPart = beacon;
+      root.add(body, beacon);
+      break;
+    }
+
+    case 'color_ball_cannon': {
+      const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 1.1, 0.8, 12), baseMat);
+      mount.position.y = 0.4;
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.72, 2.2, 14), mat('#29b6f6'));
+      barrel.rotation.z = -Math.PI / 2.3;
+      barrel.position.set(0.3, 1.15, 0);
+      barrel.castShadow = true;
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.95, 14, 12), mat('#ff4081'));
+      ball.visible = false;
+      projectileMesh = ball;
+      root.add(mount, barrel, ball);
+      break;
+    }
+
+    case 'teleport_portal': {
+      const base = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.25, 1.2), baseMat);
+      base.position.y = 0.12;
+      const arch = new THREE.Mesh(new THREE.TorusGeometry(1.75, 0.26, 12, 24), mat('#e040fb', 0.2, 0.5));
+      arch.position.y = 1.9;
+      const vortex = new THREE.Mesh(
+        new THREE.CircleGeometry(1.55, 22),
+        new THREE.MeshBasicMaterial({ color: '#ea80fc', transparent: true, opacity: 0.55, side: THREE.DoubleSide })
+      );
+      vortex.position.y = 1.9;
+      movingPart = vortex;
+      root.add(base, arch, vortex);
+      break;
+    }
+  }
+
+  // Danger zone indicator ring
+  const dangerRing = new THREE.Mesh(
+    new THREE.RingGeometry(Math.max(0.5, def.dangerRadius - 0.18), def.dangerRadius, 28),
+    new THREE.MeshBasicMaterial({
+      color: def.accentColor,
+      transparent: true,
+      opacity: options?.showGuides ? 0.5 : 0.18,
+      side: THREE.DoubleSide,
+    })
+  );
+  dangerRing.rotation.x = -Math.PI / 2;
+  dangerRing.position.y = 0.06;
+  root.add(dangerRing);
+
+  // Ownership ring
+  const ownerRing = new THREE.Mesh(
+    new THREE.RingGeometry(0.95, 1.22, 20),
+    new THREE.MeshBasicMaterial({ color: ownerColor, side: THREE.DoubleSide })
+  );
+  ownerRing.rotation.x = -Math.PI / 2;
+  ownerRing.position.y = 0.07;
+  root.add(ownerRing);
+
+  // Moving trajectory preview line for building mode
+  if (options?.showGuides && def.isMovingObstacle) {
+    const pts = [new THREE.Vector3(-4, 0.25, 0), new THREE.Vector3(4, 0.25, 0)];
+    if (trapId === 'rolling_boulder') {
+      pts[0].set(0, 0.5, 0);
+      pts[1].set(0, 0.5, -18);
+    }
+    const lineGeo = new THREE.BufferGeometry().setFromPoints(pts);
+    trajectoryLine = new THREE.Line(
+      lineGeo,
+      new THREE.LineDashedMaterial({ color: '#fde047', dashSize: 0.7, gapSize: 0.4 })
+    );
+    trajectoryLine.computeLineDistances();
+    root.add(trajectoryLine);
+  }
+
+  if (options?.isGhost) {
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const m = (obj as THREE.Mesh).material;
+        if (m && !Array.isArray(m)) {
+          const clone = m.clone();
+          clone.transparent = true;
+          clone.opacity = 0.55;
+          (obj as THREE.Mesh).material = clone;
+        }
+      }
+    });
+  }
+
+  return {
+    root,
+    movingPart,
+    secondaryPart,
+    projectileMesh,
+    warningMat,
+    dangerRing,
+    ownerRing,
+    trajectoryLine,
+  };
+}
+
+export function setTrapGhostValidity(rig: TrapVisualRig, valid: boolean): void {
+  const tint = new THREE.Color(valid ? '#22c55e' : '#ef4444');
+  rig.root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      const m = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial;
+      if (m && 'color' in m) {
+        m.color.lerp(tint, 0.65);
+      }
+    }
+  });
+}
+
+export function updateTrapVisualAnimation(
+  rig: TrapVisualRig,
+  trapId: TrapId,
+  dyn: TrapDynamicState | undefined,
+  timeSec: number,
+  worldPos: THREE.Vector3,
+  worldRotY: number
+): void {
+  const t = dyn?.timer ?? timeSec;
+
+  switch (trapId) {
+    case 'rotating_hammer':
+      if (rig.movingPart) rig.movingPart.rotation.y = t * 2.4;
+      break;
+    case 'spinning_blade':
+      if (rig.movingPart) {
+        rig.movingPart.position.x = Math.sin(t * 2.1) * 3.0;
+        rig.movingPart.rotation.z = t * 9.0;
+      }
+      break;
+    case 'wrecking_ball':
+      if (rig.movingPart) {
+        rig.movingPart.rotation.z = Math.sin(t * 2.0) * 0.85;
+      }
+      break;
+    case 'hydraulic_crusher':
+      if (rig.movingPart) {
+        if (dyn?.state === 'active') rig.movingPart.position.y = 0.72;
+        else if (dyn?.state === 'warning') rig.movingPart.position.y = 3.2 + Math.sin(timeSec * 35) * 0.12;
+        else rig.movingPart.position.y = 3.8;
+      }
+      break;
+    case 'laser_barrier':
+      if (rig.movingPart) {
+        rig.movingPart.position.x = Math.sin(t * 2.2) * 2.8;
+        if (rig.warningMat) {
+          rig.warningMat.opacity = dyn?.state === 'active' ? 0.95 : dyn?.state === 'warning' ? 0.45 : 0.1;
+        }
+      }
+      break;
+    case 'wind_fan':
+      if (rig.movingPart) rig.movingPart.rotation.z = timeSec * 11;
+      break;
+    case 'spring_launcher':
+      if (rig.movingPart) {
+        rig.movingPart.position.y = 0.45 + Math.max(0, Math.sin(timeSec * 4)) * 0.25;
+      }
+      break;
+    case 'collapsing_platform':
+      if (rig.movingPart) {
+        if (dyn?.state === 'cooldown') {
+          rig.movingPart.visible = false;
+        } else if (dyn?.state === 'warning') {
+          rig.movingPart.visible = true;
+          rig.movingPart.position.x = Math.sin(timeSec * 45) * 0.18;
+        } else {
+          rig.movingPart.visible = true;
+          rig.movingPart.position.x = 0;
+        }
+      }
+      break;
+    case 'boxing_glove':
+      if (rig.movingPart) {
+        rig.movingPart.position.z = dyn?.state === 'active' ? 2.1 : dyn?.state === 'warning' ? -0.2 : 0;
+      }
+      break;
+    case 'magnetic_pull':
+      if (rig.movingPart) rig.movingPart.rotation.y = timeSec * 2.8;
+      break;
+    case 'moving_wall':
+      if (rig.movingPart) rig.movingPart.position.x = Math.sin(t * 1.95) * 3.1;
+      break;
+    case 'rotating_road':
+      if (rig.movingPart) rig.movingPart.rotation.y = timeSec * 1.65;
+      break;
+    case 'anti_gravity':
+      if (rig.movingPart) rig.movingPart.rotation.y = timeSec * 1.2;
+      break;
+    case 'explosive_mine':
+      if (rig.warningMat) {
+        rig.warningMat.color.set(
+          dyn?.state === 'warning' && Math.sin(timeSec * 28) > 0 ? '#ffffff' : '#ff3d00'
+        );
+      }
+      rig.root.visible = dyn?.state !== 'cooldown';
+      break;
+    case 'rolling_boulder':
+    case 'color_ball_cannon':
+      if (rig.projectileMesh) {
+        if (dyn?.projectileActive && dyn.projectilePos) {
+          rig.projectileMesh.visible = true;
+          // Convert world projectilePos into trap local space
+          const dx = dyn.projectilePos.x - worldPos.x;
+          const dy = dyn.projectilePos.y - worldPos.y;
+          const dz = dyn.projectilePos.z - worldPos.z;
+          const c = Math.cos(-worldRotY);
+          const s = Math.sin(-worldRotY);
+          rig.projectileMesh.position.set(dx * c + dz * s, dy, -dx * s + dz * c);
+          rig.projectileMesh.rotation.x += 0.12;
+        } else {
+          rig.projectileMesh.visible = false;
+        }
+      }
+      break;
+    case 'teleport_portal':
+      if (rig.movingPart) rig.movingPart.rotation.z = timeSec * 3.5;
+      break;
+  }
+}

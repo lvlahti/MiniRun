@@ -1,0 +1,21 @@
+{
+  "name": "rouzrun",
+  "version": "1.0.0",
+  "private": true,
+  "description": "RouzRun - 3D Multiplayer Trap Racing Game",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,client -c cyan,magenta \"npm --workspace=@rouzrun/server run dev\" \"npm --workspace=@rouzrun/client run dev\"",
+    "build": "npm --workspace=@rouzrun/shared run build && npm --workspace=@rouzrun/server run build && npm --workspace=@rouzrun/client run build",
+    "start": "npm --workspace=@rouzrun/server run start",
+    "typecheck": "npm --workspace=@rouzrun/shared run typecheck && npm --workspace=@rouzrun/server run typecheck && npm --workspace=@rouzrun/client run typecheck",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.7"
+  }
+}

@@ -1,0 +1,17 @@
+services:
+  rouzrun:
+    build: .
+    ports:
+      - "3005:3005"
+    environment:
+      - PORT=3005
+      - HOST=0.0.0.0
+      - BASE_PATH=/
+      - DATA_DIR=/data
+      - ADMIN_TOKEN=change-me-in-production
+    volumes:
+      - rouzrun_data:/data
+    restart: unless-stopped
+
+volumes:
+  rouzrun_data:

@@ -1,0 +1,32 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+
+# Persistent Data, Databases & Backups (root-anchored so packages/shared is tracked!)
+/data/
+/packages/server/data/
+/shared/
+/releases/
+/current
+/backups/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+
+# Logs & OS Artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

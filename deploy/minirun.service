@@ -1,0 +1,23 @@
+[Unit]
+Description=MiniRun (RouzRun) 3D Multiplayer Trap Racing Server
+After=network.target
+
+[Service]
+Type=simple
+User=minirun
+Group=minirun
+WorkingDirectory=/opt/MiniRun/current/packages/server
+EnvironmentFile=/opt/MiniRun/shared/.env
+ExecStart=/usr/bin/node dist/index.js
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=minirun
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

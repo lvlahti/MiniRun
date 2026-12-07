@@ -1,0 +1,52 @@
+# Example Nginx Reverse Proxy for MiniRun (run.rouzgame.ir)
+# Place in /etc/nginx/sites-available/run.rouzgame.ir and symlink to sites-enabled.
+# Do NOT let scripts overwrite your existing Nginx configuration.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name run.rouzgame.ir;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    listen [::]:443 ssl http2;
+    server_name run.rouzgame.ir;
+
+    ssl_certificate     /etc/letsencrypt/live/run.rouzgame.ir/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/run.rouzgame.ir/privkey.pem;
+
+    # Root deployment at https://run.rouzgame.ir/
+    location / {
+        proxy_pass http://127.0.0.1:3005;
+        proxy_http_version 1.1;
+
+        # WebSocket support for Socket.IO
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+
+    # --- Subpath Deployment Example (e.g. https://rouzgame.ir/minirun/) ---
+    # 1. Set BASE_PATH=/minirun in shared/.env and VITE_BASE_PATH=/minirun/ before build
+    # 2. Replace `location /` above with:
+    # location /minirun/ {
+    #     proxy_pass http://127.0.0.1:3005/minirun/;
+    #     proxy_http_version 1.1;
+    #     proxy_set_header Upgrade $http_upgrade;
+    #     proxy_set_header Connection "upgrade";
+    #     proxy_set_header Host $host;
+    #     proxy_set_header X-Real-IP $remote_addr;
+    #     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    #     proxy_set_header X-Forwarded-Proto $scheme;
+    #     proxy_read_timeout 86400s;
+    # }
+}
