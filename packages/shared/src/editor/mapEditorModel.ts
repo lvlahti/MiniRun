@@ -3,6 +3,10 @@ import { clamp, normalizeAngle } from '../track/geometry.js';
 import { compileTrackRibbons } from '../track/spline.js';
 import { recommendRaceDurationSec } from '../physics/vehicleConfig.js';
 import {
+  DEFAULT_ROAD_THICKNESS,
+  RoadConnector,
+  RoadNetworkSummary,
+  RoadValidationIssue,
   SegmentKind,
   TrackBarrier,
   TrackBounceZone,
@@ -18,15 +22,25 @@ import {
   TrackRibbon,
   TrackSurfaceZone,
   TrackTiltBridgeDef,
+  clampRoadThickness,
 } from '../track/types.js';
 
 export type EditorPieceCategory =
-  | 'roads'
+  | 'straight'
   | 'curves'
-  | 'junctions'
-  | 'elevation'
-  | 'hazards'
-  | 'special';
+  | 'intersections'
+  | 'ramps'
+  | 'bridges'
+  | 'start_finish'
+  | 'checkpoints'
+  | 'stunts'
+  | 'gameplay'
+  | 'decor';
+
+export type ConnectedEditMode =
+  | 'selected_only'
+  | 'preserve_connected'
+  | 'move_section';
 
 export type EditorPieceKind =
   | 'start_platform'
@@ -74,12 +88,14 @@ export type EditorPieceKind =
   | 'zone_low_g'
   | 'zone_bounce'
   | 'zone_conveyor'
+  | 'powerup_pickup'
   | 'sign_arrow'
   | 'decor_tree';
 
 export interface EditorPieceCatalogEntry {
   kind: EditorPieceKind;
   name: string;
+  description: string;
   category: EditorPieceCategory;
   icon: string;
   defaultLength: number;
@@ -103,16 +119,22 @@ export interface EditorPieceInstance {
   angleDeg: number;
   elevationDelta: number;
   bankingDeg: number;
+  roadThickness?: number;
+  curveControlOffset?: Vec3;
+  isIntentionalJump?: boolean;
+  isDecorative?: boolean;
   guardRails?: boolean;
   label?: string;
 }
 
 export interface CustomMapProject {
+  schemaVersion?: number;
   id: string;
   name: string;
   theme: MapTheme;
   difficulty: 'Easy' | 'Medium' | 'Hard' | 'Wild';
   fallLimitY: number;
+  roadThickness?: number;
   pieces: EditorPieceInstance[];
   advancedSplineMode?: boolean;
   advancedSplinePoints?: TrackControlPoint[];
@@ -136,8 +158,11 @@ export interface EndpointSnapResult {
   bankingDeg: number;
   distance: number;
   targetPieceId?: string;
+  targetKey?: string;
+  snapKind?: 'endpoint' | 't_junction' | 'junction_arm';
 }
 
+export const EDITOR_PROJECT_SCHEMA_VERSION = 2;
 export const EDITOR_MAX_PIECES = 180;
 export const EDITOR_MAX_JSON_BYTES = 256 * 1024;
 
@@ -145,7 +170,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   start_platform: {
     kind: 'start_platform',
     name: 'Start Grid',
-    category: 'special',
+    description: '16-slot starting deck with animated launch arch.',
+    category: 'start_finish',
     icon: '🚦',
     defaultLength: 32,
     defaultWidth: 18,
@@ -159,7 +185,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   finish_line: {
     kind: 'finish_line',
     name: 'Finish Gate',
-    category: 'special',
+    description: 'Checkered victory gate marking the end of the course.',
+    category: 'start_finish',
     icon: '🏁',
     defaultLength: 34,
     defaultWidth: 18,
@@ -173,7 +200,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   checkpoint: {
     kind: 'checkpoint',
     name: 'Checkpoint Arch',
-    category: 'special',
+    description: 'Progress & respawn anchor required along main route.',
+    category: 'checkpoints',
     icon: '🚩',
     defaultLength: 20,
     defaultWidth: 16,
@@ -187,7 +215,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   straight_short: {
     kind: 'straight_short',
     name: 'Straight Short',
-    category: 'roads',
+    description: 'Compact 24m solid road segment for transitions.',
+    category: 'straight',
     icon: '🛣️',
     defaultLength: 24,
     defaultWidth: 15,
@@ -201,7 +230,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   straight_med: {
     kind: 'straight_med',
     name: 'Straight Medium',
-    category: 'roads',
+    description: 'Standard 42m solid straight road with lane markings.',
+    category: 'straight',
     icon: '🛣️',
     defaultLength: 42,
     defaultWidth: 15,
@@ -215,7 +245,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   straight_long: {
     kind: 'straight_long',
     name: 'Straight Long',
-    category: 'roads',
+    description: 'High-speed 70m straightaway with repeated dashes.',
+    category: 'straight',
     icon: '🛣️',
     defaultLength: 70,
     defaultWidth: 16,
@@ -243,6 +274,7 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   s_curve: {
     kind: 's_curve',
     name: 'S-Curve Chicane',
+    description: 'Smooth left-right flowing chicane.',
     category: 'curves',
     icon: '〰️',
     defaultLength: 58,
@@ -257,6 +289,7 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   double_s: {
     kind: 'double_s',
     name: 'Double S-Slalom',
+    description: 'Extended double-chicane rhythm section.',
     category: 'curves',
     icon: '🐍',
     defaultLength: 88,
@@ -276,7 +309,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   uphill: {
     kind: 'uphill',
     name: 'Uphill Climb',
-    category: 'elevation',
+    description: 'Smooth climbing spline ramp segment.',
+    category: 'ramps',
     icon: '📈',
     defaultLength: 48,
     defaultWidth: 15,
@@ -290,7 +324,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   downhill: {
     kind: 'downhill',
     name: 'Downhill Drop',
-    category: 'elevation',
+    description: 'Smooth descending spline road segment.',
+    category: 'ramps',
     icon: '📉',
     defaultLength: 48,
     defaultWidth: 15,
@@ -304,7 +339,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   spiral_climb: {
     kind: 'spiral_climb',
     name: 'Spiral Climb 270°',
-    category: 'elevation',
+    description: 'Elevated helical climb with inward banking.',
+    category: 'stunts',
     icon: '🌀',
     defaultLength: 110,
     defaultWidth: 14.5,
@@ -318,7 +354,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   arch_bridge: {
     kind: 'arch_bridge',
     name: 'Arch Overpass',
-    category: 'elevation',
+    description: 'Suspended overpass bridge with guardrails.',
+    category: 'bridges',
     icon: '🌉',
     defaultLength: 54,
     defaultWidth: 14,
@@ -333,7 +370,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   half_pipe: {
     kind: 'half_pipe',
     name: 'Half-Pipe Basin',
-    category: 'elevation',
+    description: 'Wide tilted stunt basin for high-speed carving.',
+    category: 'stunts',
     icon: '🛹',
     defaultLength: 46,
     defaultWidth: 19,
@@ -347,7 +385,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   jump_ramp: {
     kind: 'jump_ramp',
     name: 'Launch Ramp',
-    category: 'hazards',
+    description: 'Intentional stunt kicker ramp over void gaps.',
+    category: 'ramps',
     icon: '🛫',
     defaultLength: 26,
     defaultWidth: 15,
@@ -361,7 +400,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   gap_landing: {
     kind: 'gap_landing',
     name: 'Gap Landing Deck',
-    category: 'hazards',
+    description: 'Extra-wide catch platform after a stunt jump.',
+    category: 'ramps',
     icon: '🛬',
     defaultLength: 32,
     defaultWidth: 17,
@@ -375,7 +415,8 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
   road_hole: {
     kind: 'road_hole',
     name: 'Void Hole Section',
-    category: 'hazards',
+    description: 'Road deck with circular cutout hazard.',
+    category: 'stunts',
     icon: '🕳️',
     defaultLength: 34,
     defaultWidth: 17,
@@ -386,17 +427,18 @@ export const EDITOR_PIECE_CATALOG: Record<EditorPieceKind, EditorPieceCatalogEnt
     isRoadPiece: true,
     supportsStretch: true,
   },
-  moving_platform: makePropEntry('moving_platform', 'Moving Platform', 'hazards', 'Moving ⇄', 14, 14),
-  drawbridge: makePropEntry('drawbridge', 'Tilting Drawbridge', 'hazards', '⚖️', 24, 13),
-  elevator: makePropEntry('elevator', 'Lift Platform', 'hazards', '🛗', 14, 14),
-  zone_boost: makePropEntry('zone_boost', 'Boost Pad Zone', 'special', '⚡', 18, 10),
-  zone_ice: makePropEntry('zone_ice', 'Ice Slick Zone', 'hazards', '❄️', 22, 14),
-  zone_oil: makePropEntry('zone_oil', 'Oil Spill Zone', 'hazards', '🛢️', 18, 12),
-  zone_low_g: makePropEntry('zone_low_g', 'Low-Gravity Bubble', 'special', '🌙', 24, 24),
-  zone_bounce: makePropEntry('zone_bounce', 'Bounce Pad', 'hazards', '🟣', 10, 10),
-  zone_conveyor: makePropEntry('zone_conveyor', 'Conveyor Strip', 'hazards', '⏩', 24, 12),
-  sign_arrow: makePropEntry('sign_arrow', 'Chevron Sign', 'special', '🪧', 4, 4),
-  decor_tree: makePropEntry('decor_tree', 'Floating Decor Tree', 'special', '🌲', 4, 4),
+  moving_platform: makePropEntry('moving_platform', 'Moving Platform', 'bridges', 'Translating suspended bridge section.', '⇄', 14, 14),
+  drawbridge: makePropEntry('drawbridge', 'Tilting Drawbridge', 'bridges', 'Animated seesaw bridge section.', '⚖️', 24, 13),
+  elevator: makePropEntry('elevator', 'Lift Platform', 'bridges', 'Vertical oscillating lift deck.', '🛗', 14, 14),
+  zone_boost: makePropEntry('zone_boost', 'Boost Pad Zone', 'gameplay', 'High-speed directional boost strip.', '⚡', 18, 10),
+  zone_ice: makePropEntry('zone_ice', 'Ice Slick Zone', 'gameplay', 'Low-friction glossy ice surface.', '❄️', 22, 14),
+  zone_oil: makePropEntry('zone_oil', 'Oil Spill Zone', 'gameplay', 'Slippery oil hazard surface.', '🛢️', 18, 12),
+  zone_low_g: makePropEntry('zone_low_g', 'Low-Gravity Bubble', 'stunts', 'Reduced gravity dome for floaty stunts.', '🌙', 24, 24),
+  zone_bounce: makePropEntry('zone_bounce', 'Bounce Pad', 'stunts', 'Elastic upward launch pad.', '🟣', 10, 10),
+  zone_conveyor: makePropEntry('zone_conveyor', 'Conveyor Strip', 'gameplay', 'Directional belt propulsion zone.', '⏩', 24, 12),
+  powerup_pickup: makePropEntry('powerup_pickup', 'Optional Power-Up Box', 'gameplay', 'Active only when room Power-up Pickups = ON.', '🎁', 4, 4),
+  sign_arrow: makePropEntry('sign_arrow', 'Chevron Sign', 'decor', 'Trackside directional guide arch.', '🪧', 4, 4),
+  decor_tree: makePropEntry('decor_tree', 'Floating Decor Tree', 'decor', 'Stylized low-poly scenery tree.', '🌲', 4, 4),
 };
 
 function makeCurveEntry(
@@ -409,7 +451,8 @@ function makeCurveEntry(
   return {
     kind,
     name,
-    category: 'curves',
+    description: `Smooth ${Math.abs(angleDeg)}° ${angleDeg < 0 ? 'left' : 'right'} spline curve (R=${radius}m).`,
+    category: kind === 'banked_curve' ? 'stunts' : 'curves',
     icon: angleDeg < 0 ? '↰' : '↱',
     defaultLength: Math.round((Math.abs(angleDeg) * Math.PI) / 180 * radius),
     defaultWidth: 15,
@@ -431,7 +474,8 @@ function makeJunctionEntry(
   return {
     kind,
     name,
-    category: 'junctions',
+    description: `Volumetric seamless ${name.toLowerCase()} with open arm entrances.`,
+    category: 'intersections',
     icon,
     defaultLength: radius * 2,
     defaultWidth: 15,
@@ -448,6 +492,7 @@ function makePropEntry(
   kind: EditorPieceKind,
   name: string,
   category: EditorPieceCategory,
+  description: string,
   icon: string,
   defaultLength: number,
   defaultWidth: number
@@ -455,6 +500,7 @@ function makePropEntry(
   return {
     kind,
     name,
+    description,
     category,
     icon,
     defaultLength,
@@ -484,6 +530,11 @@ export function createDefaultEditorPiece(
     angleDeg: override?.angleDeg ?? cat.defaultAngleDeg,
     elevationDelta: override?.elevationDelta ?? cat.defaultElevationDelta,
     bankingDeg: override?.bankingDeg ?? cat.defaultBankingDeg,
+    roadThickness:
+      override?.roadThickness !== undefined ? clampRoadThickness(override.roadThickness) : DEFAULT_ROAD_THICKNESS,
+    curveControlOffset: override?.curveControlOffset ? { ...override.curveControlOffset } : undefined,
+    isIntentionalJump: override?.isIntentionalJump ?? (kind === 'jump_ramp'),
+    isDecorative: override?.isDecorative ?? (cat.category === 'decor'),
     guardRails: override?.guardRails ?? (kind === 'start_platform' || kind === 'finish_line' || kind === 'arch_bridge'),
     label: override?.label,
   };
@@ -491,11 +542,13 @@ export function createDefaultEditorPiece(
 
 export function createEmptyMapProject(name = 'My Custom Sky Track', theme: MapTheme = 'sky_islands'): CustomMapProject {
   return {
+    schemaVersion: EDITOR_PROJECT_SCHEMA_VERSION,
     id: `custom_${Date.now().toString(36)}`,
     name,
     theme,
     difficulty: 'Medium',
     fallLimitY: -22,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     pieces: [
       createDefaultEditorPiece('start_platform', {
         id: 'pc_start',
@@ -507,6 +560,26 @@ export function createEmptyMapProject(name = 'My Custom Sky Track', theme: MapTh
     advancedSplineMode: false,
     advancedSplinePoints: [],
     updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Safely migrates any legacy v1 or imported CustomMapProject to schemaVersion 2
+ * without losing custom pieces, positions, themes, or spline points.
+ */
+export function migrateCustomMapProject(raw: CustomMapProject): CustomMapProject {
+  const migratedPieces = (raw.pieces ?? []).map((p) => ({
+    ...p,
+    roadThickness: clampRoadThickness(p.roadThickness ?? raw.roadThickness),
+    isIntentionalJump: p.isIntentionalJump ?? p.kind === 'jump_ramp',
+    isDecorative: p.isDecorative ?? (EDITOR_PIECE_CATALOG[p.kind]?.category === 'decor'),
+  }));
+  return {
+    ...raw,
+    schemaVersion: EDITOR_PROJECT_SCHEMA_VERSION,
+    roadThickness: clampRoadThickness(raw.roadThickness),
+    pieces: migratedPieces,
+    updatedAt: raw.updatedAt || Date.now(),
   };
 }
 
@@ -550,15 +623,18 @@ export function getPieceSplinePoints(piece: EditorPieceInstance): TrackControlPo
     const startAng = Math.atan2(p0.x - cx, p0.z - cz);
 
     const pts: TrackControlPoint[] = [];
+    const ctrlOff = piece.curveControlOffset ?? { x: 0, y: 0, z: 0 };
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
+      const midWeight = Math.sin(t * Math.PI);
       const ang = startAng - sign * absTheta * t;
       pts.push({
-        x: cx + Math.sin(ang) * r,
-        y: p0.y + piece.elevationDelta * t,
-        z: cz + Math.cos(ang) * r,
+        x: cx + Math.sin(ang) * r + ctrlOff.x * midWeight,
+        y: p0.y + piece.elevationDelta * t + ctrlOff.y * midWeight,
+        z: cz + Math.cos(ang) * r + ctrlOff.z * midWeight,
         width: w,
         bankAngle: t > 0 && t < 1 ? bankRad : bankRad * 0.4,
+        roadThickness: clampRoadThickness(piece.roadThickness),
         kind: role,
         guardRails: piece.guardRails,
         isProtected: isProt,
@@ -616,10 +692,12 @@ export function getPieceSplinePoints(piece: EditorPieceInstance): TrackControlPo
 
   // Default straight / uphill / downhill / jump_ramp / start / finish / hole / checkpoint
   const L = Math.max(10, piece.length);
+  const thick = clampRoadThickness(piece.roadThickness);
   const midY =
     piece.kind === 'jump_ramp'
       ? p0.y + piece.elevationDelta * 0.38
       : p0.y + piece.elevationDelta * 0.5;
+  const midOff = piece.curveControlOffset ?? { x: 0, y: 0, z: 0 };
   return [
     {
       x: p0.x,
@@ -627,16 +705,18 @@ export function getPieceSplinePoints(piece: EditorPieceInstance): TrackControlPo
       z: p0.z,
       width: w,
       bankAngle: bankRad,
+      roadThickness: thick,
       kind: role,
       guardRails: piece.guardRails,
       isProtected: isProt,
     },
     {
-      x: p0.x + fx * L * 0.5,
-      y: midY,
-      z: p0.z + fz * L * 0.5,
+      x: p0.x + fx * L * 0.5 + midOff.x,
+      y: midY + midOff.y,
+      z: p0.z + fz * L * 0.5 + midOff.z,
       width: w,
       bankAngle: bankRad,
+      roadThickness: thick,
       kind: role,
       guardRails: piece.guardRails,
       isProtected: isProt,
@@ -647,6 +727,7 @@ export function getPieceSplinePoints(piece: EditorPieceInstance): TrackControlPo
       z: p0.z + fz * L,
       width: w,
       bankAngle: bankRad,
+      roadThickness: thick,
       kind: role,
       guardRails: piece.guardRails,
       isProtected: isProt,
@@ -696,7 +777,7 @@ export function getPieceEndpoints(piece: EditorPieceInstance): {
   }
 
   // Junction hubs expose arms around perimeter
-  if (cat.category === 'junctions') {
+  if (cat.category === 'intersections') {
     const r = Math.max(8, piece.radius);
     const fx = Math.sin(piece.rotationY);
     const fz = Math.cos(piece.rotationY);
@@ -762,31 +843,155 @@ export function getPieceEndpoints(piece: EditorPieceInstance): {
 }
 
 /**
- * Finds nearest exit/branch connector on existing pieces to snap a new or dragged piece seamlessly.
+ * Exposes all magnetic connection ports for a piece: endpoints, junction arms,
+ * and mid-road side connectors (enabling T-junction snaps onto existing roads).
  */
-export function findBestEndpointSnap(
-  candidatePos: Vec3,
-  existingPieces: EditorPieceInstance[],
-  excludePieceId?: string,
-  maxDist = 14
-): EndpointSnapResult {
-  let bestDist = maxDist;
-  let bestTarget: PieceEndpoint | null = null;
+export function getPieceConnectors(piece: EditorPieceInstance): RoadConnector[] {
+  const cat = EDITOR_PIECE_CATALOG[piece.kind];
+  if (!cat) return [];
+  const ep = getPieceEndpoints(piece);
+  const cType: RoadConnector['connectorType'] =
+    piece.kind === 'start_platform'
+      ? 'start'
+      : piece.kind === 'finish_line'
+      ? 'finish'
+      : piece.kind === 'jump_ramp'
+      ? 'ramp'
+      : cat.category === 'intersections'
+      ? 'junction'
+      : 'road';
+
+  const slopeY = piece.length > 0.1 ? Math.atan2(piece.elevationDelta, piece.length) : 0;
+  const list: RoadConnector[] = [
+    {
+      id: `${piece.id}:entry`,
+      ownerId: piece.id,
+      role: 'entry',
+      position: { ...ep.entry.position },
+      yaw: ep.entry.yaw,
+      normal: { x: 0, y: 1, z: 0 },
+      slopeY,
+      width: ep.entry.width,
+      bankAngle: ep.entry.bankAngle,
+      connectorType: cType,
+    },
+    {
+      id: `${piece.id}:exit`,
+      ownerId: piece.id,
+      role: 'exit',
+      position: { ...ep.exit.position },
+      yaw: ep.exit.yaw,
+      normal: { x: 0, y: 1, z: 0 },
+      slopeY,
+      width: ep.exit.width,
+      bankAngle: ep.exit.bankAngle,
+      connectorType: cType,
+    },
+    ...ep.branches.map((b, i) => ({
+      id: `${piece.id}:branch_${i}`,
+      ownerId: piece.id,
+      role: 'branch' as const,
+      position: { ...b.position },
+      yaw: b.yaw,
+      normal: { x: 0, y: 1, z: 0 },
+      slopeY: 0,
+      width: b.width,
+      bankAngle: b.bankAngle,
+      connectorType: cType,
+    })),
+  ];
+
+  // Straight/medium/long roads also expose left/right T-junction side sockets at midpoint
+  if (cat.isRoadPiece && piece.length >= 20 && !piece.kind.startsWith('curve_')) {
+    const pts = getPieceSplinePoints(piece);
+    const mid = pts[Math.floor(pts.length * 0.5)] ?? piece.position;
+    const rx = Math.cos(piece.rotationY);
+    const rz = -Math.sin(piece.rotationY);
+    const halfW = piece.width * 0.5;
+    list.push(
+      {
+        id: `${piece.id}:side_r`,
+        ownerId: piece.id,
+        role: 'side',
+        position: { x: mid.x + rx * halfW, y: mid.y, z: mid.z + rz * halfW },
+        yaw: normalizeAngle(piece.rotationY + Math.PI * 0.5),
+        normal: { x: 0, y: 1, z: 0 },
+        slopeY: 0,
+        width: piece.width,
+        bankAngle: 0,
+        connectorType: 'road',
+      },
+      {
+        id: `${piece.id}:side_l`,
+        ownerId: piece.id,
+        role: 'side',
+        position: { x: mid.x - rx * halfW, y: mid.y, z: mid.z - rz * halfW },
+        yaw: normalizeAngle(piece.rotationY - Math.PI * 0.5),
+        normal: { x: 0, y: 1, z: 0 },
+        slopeY: 0,
+        width: piece.width,
+        bankAngle: 0,
+        connectorType: 'road',
+      }
+    );
+  }
+  return list;
+}
+
+/**
+ * Magnetic snapping with hysteresis, endpoint/branch/side-T support, elevation transitions, and Alt bypass.
+ */
+export function findBestMagneticSnap(params: {
+  candidatePos: Vec3;
+  existingPieces: EditorPieceInstance[];
+  excludeIds?: Set<string>;
+  maxDist?: number;
+  bypassSnap?: boolean;
+  prevTargetKey?: string | null;
+}): EndpointSnapResult {
+  const {
+    candidatePos,
+    existingPieces,
+    excludeIds,
+    maxDist = 14,
+    bypassSnap = false,
+    prevTargetKey = null,
+  } = params;
+
+  if (bypassSnap) {
+    return {
+      snapped: false,
+      position: { ...candidatePos },
+      rotationY: 0,
+      width: 15,
+      bankingDeg: 0,
+      distance: Infinity,
+    };
+  }
+
+  let bestEffectiveScore = maxDist;
+  let bestActualDist = Infinity;
+  let bestTarget: RoadConnector | null = null;
 
   for (const p of existingPieces) {
-    if (p.id === excludePieceId) continue;
+    if (excludeIds?.has(p.id)) continue;
     const cat = EDITOR_PIECE_CATALOG[p.kind];
-    if (!cat.isRoadPiece && cat.category !== 'junctions') continue;
-    const eps = getPieceEndpoints(p);
-    const anchors = [eps.exit, ...eps.branches];
-    for (const anchor of anchors) {
-      const d = Math.hypot(
+    if (!cat || (!cat.isRoadPiece && cat.category !== 'intersections')) continue;
+
+    const conns = getPieceConnectors(p).filter((c) => c.role !== 'entry');
+    for (const anchor of conns) {
+      const dXZ = Math.hypot(
         candidatePos.x - anchor.position.x,
-        candidatePos.y - anchor.position.y,
         candidatePos.z - anchor.position.z
       );
-      if (d < bestDist) {
-        bestDist = d;
+      const dy = Math.abs(candidatePos.y - anchor.position.y);
+      if (dy > 9) continue;
+      const d = Math.hypot(dXZ, dy * 0.5);
+      // 18% hysteresis stickiness prevents flickering between equidistant connectors
+      const eff = prevTargetKey && anchor.id === prevTargetKey ? d * 0.82 : d;
+      if (eff < bestEffectiveScore) {
+        bestEffectiveScore = eff;
+        bestActualDist = d;
         bestTarget = anchor;
       }
     }
@@ -803,15 +1008,173 @@ export function findBestEndpointSnap(
     };
   }
 
+  const snapKind: EndpointSnapResult['snapKind'] =
+    bestTarget.role === 'side'
+      ? 't_junction'
+      : bestTarget.connectorType === 'junction'
+      ? 'junction_arm'
+      : 'endpoint';
+
   return {
     snapped: true,
     position: { ...bestTarget.position },
     rotationY: bestTarget.yaw,
     width: bestTarget.width,
     bankingDeg: Math.round((bestTarget.bankAngle * 180) / Math.PI),
-    distance: bestDist,
-    targetPieceId: bestTarget.pieceId,
+    distance: bestActualDist,
+    targetPieceId: bestTarget.ownerId,
+    targetKey: bestTarget.id,
+    snapKind,
   };
+}
+
+/**
+ * Finds nearest exit/branch connector on existing pieces to snap a new or dragged piece seamlessly.
+ */
+export function findBestEndpointSnap(
+  candidatePos: Vec3,
+  existingPieces: EditorPieceInstance[],
+  excludePieceId?: string,
+  maxDist = 14
+): EndpointSnapResult {
+  return findBestMagneticSnap({
+    candidatePos,
+    existingPieces,
+    excludeIds: excludePieceId ? new Set([excludePieceId]) : undefined,
+    maxDist,
+  });
+}
+
+export function findConnectedPieceChain(
+  pieces: EditorPieceInstance[],
+  startPieceId: string,
+  toleranceM = 3.5
+): string[] {
+  const visited = new Set<string>([startPieceId]);
+  const queue: string[] = [startPieceId];
+  while (queue.length > 0) {
+    const curId = queue.shift()!;
+    const cur = pieces.find((p) => p.id === curId);
+    if (!cur) continue;
+    const ep = getPieceEndpoints(cur);
+    const outs = [ep.exit, ...ep.branches];
+    for (const candidate of pieces) {
+      if (visited.has(candidate.id)) continue;
+      const cIn = getPieceEndpoints(candidate).entry;
+      for (const out of outs) {
+        const d = Math.hypot(
+          cIn.position.x - out.position.x,
+          cIn.position.y - out.position.y,
+          cIn.position.z - out.position.z
+        );
+        if (d <= toleranceM) {
+          visited.add(candidate.id);
+          queue.push(candidate.id);
+          break;
+        }
+      }
+    }
+  }
+  visited.delete(startPieceId);
+  return Array.from(visited);
+}
+
+export function applyConnectedPieceEdit(
+  pieces: EditorPieceInstance[],
+  editedId: string,
+  prevExitPos: Vec3,
+  prevExitYaw: number,
+  mode: ConnectedEditMode
+): void {
+  if (mode === 'selected_only') return;
+  const edited = pieces.find((p) => p.id === editedId);
+  if (!edited) return;
+  const newExit = getPieceEndpoints(edited).exit;
+  const dx = newExit.position.x - prevExitPos.x;
+  const dy = newExit.position.y - prevExitPos.y;
+  const dz = newExit.position.z - prevExitPos.z;
+  const dYaw = normalizeAngle(newExit.yaw - prevExitYaw);
+
+  // Discover downstream chain from the edited piece's PREVIOUS exit pose before resize/rotation
+  const downstreamSet = new Set<string>();
+  for (const candidate of pieces) {
+    if (candidate.id === editedId) continue;
+    const cIn = getPieceEndpoints(candidate).entry;
+    const dPrev = Math.hypot(
+      cIn.position.x - prevExitPos.x,
+      cIn.position.y - prevExitPos.y,
+      cIn.position.z - prevExitPos.z
+    );
+    if (dPrev <= 3.5) {
+      downstreamSet.add(candidate.id);
+      for (const subId of findConnectedPieceChain(pieces, candidate.id, 3.5)) {
+        if (subId !== editedId) downstreamSet.add(subId);
+      }
+    }
+  }
+  const attachedIds = Array.from(downstreamSet);
+  if (attachedIds.length === 0) return;
+
+  if (mode === 'preserve_connected') {
+    for (const cid of attachedIds) {
+      const p = pieces.find((x) => x.id === cid);
+      if (!p) continue;
+      const relX = p.position.x - prevExitPos.x;
+      const relZ = p.position.z - prevExitPos.z;
+      const cosD = Math.cos(dYaw);
+      const sinD = Math.sin(dYaw);
+      p.position.x = newExit.position.x + (relX * cosD + relZ * sinD);
+      p.position.y += dy;
+      p.position.z = newExit.position.z + (-relX * sinD + relZ * cosD);
+      p.rotationY = normalizeAngle(p.rotationY + dYaw);
+    }
+  } else if (mode === 'move_section') {
+    for (const cid of attachedIds) {
+      const p = pieces.find((x) => x.id === cid);
+      if (!p) continue;
+      p.position.x += dx;
+      p.position.y += dy;
+      p.position.z += dz;
+    }
+  }
+}
+
+export function translatePiecesGroup(
+  pieces: EditorPieceInstance[],
+  ids: Set<string>,
+  dx: number,
+  dy: number,
+  dz: number
+): void {
+  for (const p of pieces) {
+    if (!ids.has(p.id)) continue;
+    p.position.x += dx;
+    p.position.y += dy;
+    p.position.z += dz;
+  }
+}
+
+export function duplicatePiecesGroup(
+  pieces: EditorPieceInstance[],
+  ids: Set<string>,
+  offset: Vec3 = { x: 0, y: 0, z: 18 }
+): EditorPieceInstance[] {
+  const created: EditorPieceInstance[] = [];
+  for (const p of pieces) {
+    if (!ids.has(p.id)) continue;
+    created.push({
+      ...p,
+      id: `pc_${Math.random().toString(36).slice(2, 9)}`,
+      position: {
+        x: p.position.x + offset.x,
+        y: p.position.y + offset.y,
+        z: p.position.z + offset.z,
+      },
+      curveControlOffset: p.curveControlOffset ? { ...p.curveControlOffset } : undefined,
+    });
+  }
+  pieces.push(...created);
+  return created;
 }
 
 /**
@@ -899,9 +1262,13 @@ export function compileCustomMapProject(project: CustomMapProject): TrackDefinit
     }
   }
 
+  const defaultThickness = clampRoadThickness(project.roadThickness);
+  const powerUpSpawns: Vec3[] = [];
+
   for (const p of project.pieces) {
     const fx = Math.sin(p.rotationY);
     const fz = Math.cos(p.rotationY);
+    const pThick = clampRoadThickness(p.roadThickness ?? defaultThickness);
     switch (p.kind) {
       case 'y_split':
       case 'y_merge':
@@ -916,7 +1283,11 @@ export function compileCustomMapProject(project: CustomMapProject): TrackDefinit
           innerRadius: p.kind === 'roundabout' ? Math.max(4.5, (p.radius || 26) * 0.42) : undefined,
           rotationY: p.rotationY,
           width: p.width,
+          roadThickness: pThick,
         });
+        break;
+      case 'powerup_pickup':
+        powerUpSpawns.push({ x: p.position.x, y: p.position.y + 1.2, z: p.position.z });
         break;
       case 'moving_platform':
       case 'elevator':
@@ -1011,7 +1382,73 @@ export function compileCustomMapProject(project: CustomMapProject): TrackDefinit
     }
   }
 
-  const compiled = compileTrackRibbons(ribbons, 2.0);
+  // Auto-detect same-level T-junctions & crossings where roads join another road's side or cross closely (|dy| <= 1.35m)
+  for (let i = 0; i < roadPieces.length; i++) {
+    const pA = roadPieces[i];
+    const epA = getPieceEndpoints(pA);
+    const ptsA = getPieceSplinePoints(pA);
+    const midA = ptsA[Math.floor(ptsA.length * 0.5)] ?? pA.position;
+    for (let j = 0; j < roadPieces.length; j++) {
+      if (i === j) continue;
+      const pB = roadPieces[j];
+      const epB = getPieceEndpoints(pB);
+      const ptsB = getPieceSplinePoints(pB);
+      const midB = ptsB[Math.floor(ptsB.length * 0.5)] ?? pB.position;
+
+      // Side T-junction check (entry of pA snaps to side of pB)
+      const dMidA = Math.hypot(epA.entry.position.x - midB.x, epA.entry.position.z - midB.z);
+      const dyT = Math.abs(epA.entry.position.y - midB.y);
+      const dToStartB = Math.hypot(epA.entry.position.x - epB.entry.position.x, epA.entry.position.z - epB.entry.position.z);
+      const dToEndB = Math.hypot(epA.entry.position.x - epB.exit.position.x, epA.entry.position.z - epB.exit.position.z);
+      if (dMidA <= Math.max(pB.width * 0.65, 9) && dToStartB > 6 && dToEndB > 6 && dyT <= 1.35) {
+        const already = junctions.some(
+          (jn) => Math.hypot(jn.center.x - midB.x, jn.center.z - midB.z) < 12 && Math.abs(jn.center.y - midB.y) <= 1.5
+        );
+        if (!already) {
+          junctions.push({
+            id: `auto_t_${pA.id}_${pB.id}`,
+            kind: 't_junction',
+            center: { x: midB.x, y: midB.y, z: midB.z },
+            radius: Math.max(11, Math.max(pA.width, pB.width) * 0.8),
+            rotationY: epA.entry.yaw,
+            width: Math.max(pA.width, pB.width),
+            roadThickness: clampRoadThickness(pB.roadThickness ?? defaultThickness),
+            armAnglesRad: [pB.rotationY, normalizeAngle(pB.rotationY + Math.PI), epA.entry.yaw],
+          });
+        }
+      }
+
+      // Same-level 4-way cross check (distinct from elevated bridge overpasses where |dy| > 1.8m)
+      if (i < j && pA.length >= 18 && pB.length >= 18) {
+        const dCross = Math.hypot(midA.x - midB.x, midA.z - midB.z);
+        const dyCross = Math.abs(midA.y - midB.y);
+        if (dCross < Math.min(pA.width, pB.width) * 0.75 && dyCross <= 1.25) {
+          const already = junctions.some(
+            (jn) => Math.hypot(jn.center.x - midA.x, jn.center.z - midA.z) < 14 && Math.abs(jn.center.y - midA.y) <= 1.5
+          );
+          if (!already) {
+            junctions.push({
+              id: `auto_x_${pA.id}_${pB.id}`,
+              kind: 'cross',
+              center: { x: (midA.x + midB.x) * 0.5, y: (midA.y + midB.y) * 0.5, z: (midA.z + midB.z) * 0.5 },
+              radius: Math.max(12, Math.max(pA.width, pB.width) * 0.85),
+              rotationY: pA.rotationY,
+              width: Math.max(pA.width, pB.width),
+              roadThickness: defaultThickness,
+              armAnglesRad: [
+                pA.rotationY,
+                normalizeAngle(pA.rotationY + Math.PI),
+                pB.rotationY,
+                normalizeAngle(pB.rotationY + Math.PI),
+              ],
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const compiled = compileTrackRibbons(ribbons, 2.0, junctions, defaultThickness);
   const checkpoints: TrackCheckpoint[] = [];
   if (explicitCheckpointPositions.length > 0) {
     explicitCheckpointPositions.forEach((cp, idx) => {
@@ -1053,6 +1490,7 @@ export function compileCustomMapProject(project: CustomMapProject): TrackDefinit
     routeLengthMeters: routeLen,
     estimatedDurationSec: Math.max(25, Math.round(recommendRaceDurationSec(routeLen, 80) * 0.6)),
     fallLimitY: project.fallLimitY,
+    roadThickness: defaultThickness,
     ribbons,
     samples: compiled.samples,
     segments: compiled.segments,
@@ -1065,67 +1503,216 @@ export function compileCustomMapProject(project: CustomMapProject): TrackDefinit
     lowGravZones,
     conveyorZones,
     checkpoints,
-    powerUpSpawns: [],
+    powerUpSpawns,
     decorations,
   };
 }
 
-export function validateCustomMapProject(project: CustomMapProject): {
+export function validateCustomMapProject(rawProject: CustomMapProject): {
+  status: 'ready' | 'warnings' | 'invalid';
   valid: boolean;
   reason?: string;
   warnings: string[];
+  issues: RoadValidationIssue[];
+  networkSummary?: RoadNetworkSummary;
   compiledTrack?: TrackDefinition;
 } {
+  const project = migrateCustomMapProject(rawProject);
   const warnings: string[] = [];
+  const issues: RoadValidationIssue[] = [];
+
   if (!project || !Array.isArray(project.pieces)) {
-    return { valid: false, reason: 'Invalid map project structure.', warnings };
+    return {
+      status: 'invalid',
+      valid: false,
+      reason: 'Invalid map project structure.',
+      warnings,
+      issues: [{ severity: 'error', code: 'BAD_SCHEMA', message: 'Invalid map project structure.' }],
+    };
   }
   if (project.pieces.length > EDITOR_MAX_PIECES) {
+    const msg = `Piece count ${project.pieces.length} exceeds limit of ${EDITOR_MAX_PIECES}.`;
     return {
+      status: 'invalid',
       valid: false,
-      reason: `Piece count ${project.pieces.length} exceeds limit of ${EDITOR_MAX_PIECES}.`,
+      reason: msg,
       warnings,
+      issues: [{ severity: 'error', code: 'PIECE_LIMIT', message: msg }],
     };
   }
   const jsonBytes = JSON.stringify(project).length;
   if (jsonBytes > EDITOR_MAX_JSON_BYTES) {
+    const msg = `Project size (${Math.round(jsonBytes / 1024)}KB) exceeds 256KB limit.`;
     return {
+      status: 'invalid',
       valid: false,
-      reason: `Project size (${Math.round(jsonBytes / 1024)}KB) exceeds 256KB limit.`,
+      reason: msg,
       warnings,
+      issues: [{ severity: 'error', code: 'JSON_SIZE', message: msg }],
     };
   }
 
+  const startPiece = project.pieces.find((p) => p.kind === 'start_platform');
+  const finishPieces = project.pieces.filter((p) => p.kind === 'finish_line');
   const hasStart =
-    project.pieces.some((p) => p.kind === 'start_platform') ||
+    Boolean(startPiece) ||
     Boolean(project.advancedSplineMode && project.advancedSplinePoints?.some((pt) => pt.kind === 'start'));
   const hasFinish =
-    project.pieces.some((p) => p.kind === 'finish_line') ||
+    finishPieces.length > 0 ||
     Boolean(project.advancedSplineMode && project.advancedSplinePoints?.some((pt) => pt.kind === 'finish'));
 
-  if (!hasStart) return { valid: false, reason: 'Add a Start Grid piece.', warnings };
-  if (!hasFinish) return { valid: false, reason: 'Add a Finish Gate piece.', warnings };
+  if (!hasStart) {
+    const msg = 'Add a Start Grid piece.';
+    issues.push({ severity: 'error', code: 'NO_START', message: msg });
+    return { status: 'invalid', valid: false, reason: msg, warnings, issues };
+  }
+  if (!hasFinish) {
+    const msg = 'Add a Finish Gate piece.';
+    issues.push({ severity: 'error', code: 'NO_FINISH', message: msg });
+    return { status: 'invalid', valid: false, reason: msg, warnings, issues };
+  }
 
-  // Check gap lengths between disconnected road ribbons for jump feasibility at 50 km/h
-  const roadPieces = project.pieces.filter((p) => EDITOR_PIECE_CATALOG[p.kind]?.isRoadPiece);
-  for (let i = 1; i < roadPieces.length; i++) {
-    const prev = getPieceEndpoints(roadPieces[i - 1]).exit;
-    const cur = getPieceEndpoints(roadPieces[i]).entry;
-    const gap = Math.hypot(cur.position.x - prev.position.x, cur.position.z - prev.position.z);
-    if (gap > 16) {
-      warnings.push(
-        `Large gap (${Math.round(gap)}m) between piece ${i} and ${i + 1} may require 80+ km/h or Turbo.`
-      );
+  // Graph BFS connectivity over road + junction pieces when not in manual freehand spline mode
+  const navPieces = project.pieces.filter((p) => {
+    const cat = EDITOR_PIECE_CATALOG[p.kind];
+    return cat && (cat.isRoadPiece || cat.category === 'intersections');
+  });
+
+  if (!project.advancedSplineMode && startPiece) {
+    const adj = new Map<string, Set<string>>();
+    for (const p of navPieces) adj.set(p.id, new Set());
+
+    const areConnected = (a: EditorPieceInstance, b: EditorPieceInstance): boolean => {
+      const ca = getPieceConnectors(a);
+      const cb = getPieceConnectors(b);
+      for (const ea of ca) {
+        for (const eb of cb) {
+          const dXZ = Math.hypot(ea.position.x - eb.position.x, ea.position.z - eb.position.z);
+          const dy = Math.abs(ea.position.y - eb.position.y);
+          if (dXZ <= 3.8 && dy <= 1.6) return true;
+        }
+      }
+      // Intentional jump ramp -> gap landing / next road within feasible stunt arc (<= 34m)
+      if ((a.kind === 'jump_ramp' || a.isIntentionalJump) && eaCanJumpTo(a, b)) return true;
+      return false;
+    };
+
+    for (let i = 0; i < navPieces.length; i++) {
+      for (let j = i + 1; j < navPieces.length; j++) {
+        if (areConnected(navPieces[i], navPieces[j]) || areConnected(navPieces[j], navPieces[i])) {
+          adj.get(navPieces[i].id)!.add(navPieces[j].id);
+          adj.get(navPieces[j].id)!.add(navPieces[i].id);
+        }
+      }
+    }
+
+    const reachable = new Set<string>([startPiece.id]);
+    const queue: string[] = [startPiece.id];
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      for (const nxt of adj.get(cur) ?? []) {
+        if (!reachable.has(nxt)) {
+          reachable.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+
+    const finishReachable = finishPieces.some((f) => reachable.has(f.id));
+    if (!finishReachable) {
+      const fin = finishPieces[0];
+      const msg = 'Finish Gate is disconnected from Start Grid across an unbridged gap.';
+      issues.push({
+        severity: 'error',
+        code: 'DISCONNECTED_FINISH',
+        message: msg,
+        pieceId: fin?.id,
+        position: fin?.position,
+      });
+      return { status: 'invalid', valid: false, reason: msg, warnings, issues };
+    }
+
+    for (const cp of project.pieces.filter((p) => p.kind === 'checkpoint')) {
+      if (!reachable.has(cp.id)) {
+        const msg = 'A Checkpoint is unreachable from Start Grid.';
+        issues.push({
+          severity: 'error',
+          code: 'UNREACHABLE_CHECKPOINT',
+          message: msg,
+          pieceId: cp.id,
+          position: cp.position,
+        });
+        return { status: 'invalid', valid: false, reason: msg, warnings, issues };
+      }
+    }
+
+    // Distinguish disconnected decorative pieces (warning) vs disconnected race pieces
+    for (const p of navPieces) {
+      if (!reachable.has(p.id)) {
+        const label = EDITOR_PIECE_CATALOG[p.kind]?.name ?? p.kind;
+        const msg = p.isDecorative
+          ? `Decorative road "${label}" is detached from the main route.`
+          : `Road piece "${label}" is disconnected from the Start-to-Finish route.`;
+        warnings.push(msg);
+        issues.push({
+          severity: 'warning',
+          code: p.isDecorative ? 'DECOR_DISCONNECTED' : 'ISLAND_ROAD',
+          message: msg,
+          pieceId: p.id,
+          position: p.position,
+        });
+      }
+    }
+  }
+
+  // Slope, width transition & intentional jump checks
+  for (const p of navPieces) {
+    const slopeDeg = p.length > 0.5 ? (Math.atan2(Math.abs(p.elevationDelta), p.length) * 180) / Math.PI : 0;
+    if (slopeDeg > 36) {
+      const msg = `"${EDITOR_PIECE_CATALOG[p.kind]?.name ?? p.kind}" has an extreme ${Math.round(slopeDeg)}° slope.`;
+      warnings.push(msg);
+      issues.push({
+        severity: 'warning',
+        code: 'STEEP_SLOPE',
+        message: msg,
+        pieceId: p.id,
+        position: p.position,
+      });
     }
   }
 
   const compiled = compileCustomMapProject(project);
   if (compiled.segments.length < 2) {
-    return { valid: false, reason: 'Place at least 2 connected road pieces.', warnings };
+    const msg = 'Place at least 2 connected road pieces.';
+    issues.push({ severity: 'error', code: 'TOO_SHORT', message: msg });
+    return { status: 'invalid', valid: false, reason: msg, warnings, issues };
   }
   if (compiled.checkpoints.length < 1) {
-    return { valid: false, reason: 'Add at least 1 Checkpoint piece.', warnings };
+    const msg = 'Add at least 1 Checkpoint piece.';
+    issues.push({ severity: 'error', code: 'NO_CHECKPOINT', message: msg });
+    return { status: 'invalid', valid: false, reason: msg, warnings, issues };
   }
 
-  return { valid: true, warnings, compiledTrack: compiled };
+  const netSummary = compileTrackRibbons(
+    compiled.ribbons ?? [],
+    2.0,
+    compiled.junctions ?? [],
+    project.roadThickness
+  ).networkSummary;
+
+  const status: 'ready' | 'warnings' | 'invalid' = warnings.length > 0 ? 'warnings' : 'ready';
+  return { status, valid: true, warnings, issues, networkSummary: netSummary, compiledTrack: compiled };
+}
+
+function eaCanJumpTo(ramp: EditorPieceInstance, target: EditorPieceInstance): boolean {
+  const rEnd = getPieceEndpoints(ramp).exit;
+  const tStart = getPieceEndpoints(target).entry;
+  const dx = tStart.position.x - rEnd.position.x;
+  const dz = tStart.position.z - rEnd.position.z;
+  const horiz = Math.hypot(dx, dz);
+  if (horiz > 34 || horiz < 1) return false;
+  const fx = Math.sin(rEnd.yaw);
+  const fz = Math.cos(rEnd.yaw);
+  const dot = (dx / horiz) * fx + (dz / horiz) * fz;
+  return dot >= 0.45 && tStart.position.y <= rEnd.position.y + 4.5;
 }

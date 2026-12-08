@@ -9,18 +9,19 @@ export const OFFICIAL_TIME_TRIAL_SETTINGS = {
   weather: 'sunny' as const,
   weatherPhysicsEnabled: true,
   vehicleCollisions: false,
+  powerUpsEnabled: false,
 };
 
 export const OFFICIAL_MAP_VERSIONS: Record<string, number> = {
-  sky_islands: 2,
-  mini_town: 2,
-  candy_chaos: 2,
-  pirate_bay: 2,
-  frosty_peaks: 2,
-  lava_factory: 2,
-  neon_highway: 2,
-  toy_room: 2,
-  cosmic_chaos: 2,
+  sky_islands: 3,
+  mini_town: 3,
+  candy_chaos: 3,
+  pirate_bay: 3,
+  frosty_peaks: 3,
+  lava_factory: 3,
+  neon_highway: 3,
+  toy_room: 3,
+  cosmic_chaos: 3,
 };
 
 export function getMapVersion(mapId: string, customVersion?: number): number {
@@ -36,6 +37,7 @@ export function computeConfigFingerprint(settings: RoomSettings, trapCount = 0, 
     `rsp:${settings.respawnsPerRound}`,
     `wx:${settings.weather}(${settings.weatherPhysicsEnabled ? 1 : 0})`,
     `col:${settings.vehicleCollisions ? 1 : 0}`,
+    `pwr:${settings.powerUpsEnabled ? 1 : 0}`,
     `obs:${trapCount}t/${gadgetCount}g`,
   ].join('|');
 }
@@ -53,6 +55,7 @@ export function classifyRecordAttempt(
     settings.turboSpeedBonusKmh === OFFICIAL_TIME_TRIAL_SETTINGS.turboSpeedBonusKmh &&
     settings.turboDurationSec === OFFICIAL_TIME_TRIAL_SETTINGS.turboDurationSec &&
     !settings.turboRechargeEnabled &&
+    !settings.powerUpsEnabled &&
     settings.weather === OFFICIAL_TIME_TRIAL_SETTINGS.weather &&
     trapCount === 0 &&
     gadgetCount === 0;

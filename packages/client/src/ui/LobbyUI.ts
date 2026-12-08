@@ -71,7 +71,7 @@ export function renderLobbyUI(
 
         <div style="display:flex;gap:6px;align-items:center;">
           <input class="field-input" id="lob-my-name" value="${me?.name ?? ''}" maxlength="18" placeholder="Plate / Name" style="padding:5px 8px;font-size:12px;"/>
-          <button class="btn btn-cyan btn-xs" id="lob-save-name">Update Plate</button>
+          <button class="btn btn-cyan btn-xs" id="lob-save-name">Update Name</button>
         </div>
 
         <div style="margin-top:auto;display:grid;gap:8px;">
@@ -214,7 +214,7 @@ export function renderLobbyUI(
             </label>
           </div>
           <div style="display:flex;gap:8px;font-size:11.5px;flex-wrap:wrap;">
-            <label><input type="checkbox" id="lob-pu" ${room.settings.powerUpsEnabled ? 'checked' : ''}/> Power-Ups</label>
+            <label><input type="checkbox" id="lob-pu" ${room.settings.powerUpsEnabled ? 'checked' : ''}/> Power-up Pickups (${room.settings.powerUpsEnabled ? 'ON' : 'OFF'})</label>
             <label><input type="checkbox" id="lob-persist" ${room.settings.trapPersistence ? 'checked' : ''}/> Keep Traps</label>
             <label><input type="checkbox" id="lob-nitro" ${room.settings.nitroEnabled ? 'checked' : ''}/> Turbo</label>
             <label><input type="checkbox" id="lob-turborecharge" ${room.settings.turboRechargeEnabled ? 'checked' : ''}/> Recharge</label>
@@ -330,7 +330,7 @@ export function renderLobbyUI(
     if (val) {
       audio.playClick();
       net.socket.emit('room:updateName', val);
-      showToast(`License plate updated to "${val}"`, 'success');
+      showToast(`Display name updated to "${val}"`, 'success');
     }
   });
 

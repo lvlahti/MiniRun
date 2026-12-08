@@ -25,9 +25,9 @@ import {
 import {
   containsPersianOrArabic,
   detectUsernameDirection,
-} from '../packages/client/src/graphics/LicensePlateSystem.js';
+} from '../packages/client/src/graphics/NameplateSystem.js';
 
-describe('Stages 1, 2, 3 & 4 — Smooth 360 Rotation, 24 Vehicles, EN/FA Plates, Lights & 7 Weathers', () => {
+describe('Stages 1, 2, 3 & 4 — Smooth 360 Rotation, 24 Vehicles, EN/FA Nametags, Lights & 7 Weathers', () => {
   it('supports unrestricted 0–359° item rotation with normalizeRotationY and placement validation', () => {
     const track = getMapById('sky_islands');
     const settings = { ...createPresetSettings('casual', 'sky_islands'), unlimitedBudget: true };
@@ -70,12 +70,12 @@ describe('Stages 1, 2, 3 & 4 — Smooth 360 Rotation, 24 Vehicles, EN/FA Plates,
     }
   });
 
-  it('validates all 24 vehicle models with tight OBB colliders and rear license plate mount offsets', () => {
+  it('validates all 24 vehicle models with tight OBB colliders and flag mounts (no rear plate offset)', () => {
     expect(VEHICLE_MODEL_LIST.length).toBe(24);
     for (const m of VEHICLE_MODEL_LIST) {
       expect(VEHICLE_CATALOG[m.id]).toBeDefined();
-      expect(m.plateMountOffset).toBeDefined();
-      expect(m.plateMountOffset.z).toBeLessThan(0);
+      expect(m.flagMountOffset).toBeDefined();
+      expect((m as unknown as Record<string, unknown>).plateMountOffset).toBeUndefined();
 
       const obb = getVehicleOBBFromState({ position: { x: 0, y: 0, z: 0 }, yaw: 0 }, m.id);
       expect(obb.halfX * 2).toBeLessThanOrEqual(m.width);
@@ -84,7 +84,7 @@ describe('Stages 1, 2, 3 & 4 — Smooth 360 Rotation, 24 Vehicles, EN/FA Plates,
     }
   });
 
-  it('detects EN LTR, FA RTL, and mixed usernames cleanly for rear license plates', () => {
+  it('detects EN LTR, FA RTL, and mixed usernames cleanly for floating nametags', () => {
     expect(containsPersianOrArabic('TurboKing_99')).toBe(false);
     expect(detectUsernameDirection('TurboKing_99')).toBe('ltr');
 

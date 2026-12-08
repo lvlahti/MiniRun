@@ -198,7 +198,7 @@ export function openCreateRoomModal(params: {
           <details class="settings-section">
             <summary>💣 Traps, Gadgets & Chaos Rules</summary>
             <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px;margin-top:8px;">
-              <label><input type="checkbox" id="cr-pu" ${draftSettings.powerUpsEnabled ? 'checked' : ''}/> Mystery Power-Ups</label>
+              <label><input type="checkbox" id="cr-pu" ${draftSettings.powerUpsEnabled ? 'checked' : ''}/> Power-up Pickups (Default OFF)</label>
               <label><input type="checkbox" id="cr-tp" ${draftSettings.trapPersistence ? 'checked' : ''}/> Keep Traps Between Rounds</label>
               <label><input type="checkbox" id="cr-gp" ${draftSettings.gadgetPersistence ? 'checked' : ''}/> Keep Gadgets Between Rounds</label>
               <label><input type="checkbox" id="cr-col" ${draftSettings.vehicleCollisions ? 'checked' : ''}/> Car Bumping</label>
@@ -494,8 +494,26 @@ export function openSettingsModal(
       </div>
 
       <div>
-        <h3 style="margin:0 0 8px;">Plates, Flags & Rear Camera</h3>
+        <h3 style="margin:0 0 8px;">Floating Nametags, Flags & Rear Camera</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:8px;font-size:13px;">
+          <label>Nametag Size
+            <select class="field-select" id="set-nt-size">
+              <option value="small" ${engine.nameplates.settings.size === 'small' ? 'selected' : ''}>Small</option>
+              <option value="medium" ${engine.nameplates.settings.size === 'medium' ? 'selected' : ''}>Medium</option>
+              <option value="large" ${engine.nameplates.settings.size === 'large' ? 'selected' : ''}>Large</option>
+            </select>
+          </label>
+          <label>Nametag Distance (<span id="set-nt-dist-val">${engine.nameplates.settings.maxDistance}</span>m)
+            <input type="range" id="set-nt-dist" min="25" max="140" step="5" value="${engine.nameplates.settings.maxDistance}" style="width:100%"/>
+          </label>
+        </div>
         <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:4px;font-size:13px;align-items:center;">
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-nt-visible" ${engine.nameplates.settings.visible ? 'checked' : ''}/> Show Player Names
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-nt-own" ${engine.nameplates.settings.showOwn ? 'checked' : ''}/> Show My Own Name
+          </label>
           <label style="display:flex;align-items:center;gap:6px;">
             <input type="checkbox" id="set-opp-flags" ${localStorage.getItem('minirun_show_opponent_flags') !== 'false' ? 'checked' : ''}/> Show Opponent Flags
           </label>
@@ -586,6 +604,21 @@ export function openSettingsModal(
           'minirun_show_opponent_flags',
           (e.target as HTMLInputElement).checked ? 'true' : 'false'
         );
+      });
+      card.querySelector('#set-nt-visible')?.addEventListener('change', (e) => {
+        engine.nameplates.updateSettings({ visible: (e.target as HTMLInputElement).checked });
+      });
+      card.querySelector('#set-nt-own')?.addEventListener('change', (e) => {
+        engine.nameplates.updateSettings({ showOwn: (e.target as HTMLInputElement).checked });
+      });
+      card.querySelector('#set-nt-size')?.addEventListener('change', (e) => {
+        engine.nameplates.updateSettings({ size: (e.target as HTMLSelectElement).value as 'small' | 'medium' | 'large' });
+      });
+      card.querySelector('#set-nt-dist')?.addEventListener('input', (e) => {
+        const v = Number((e.target as HTMLInputElement).value);
+        engine.nameplates.updateSettings({ maxDistance: v });
+        const lbl = card.querySelector('#set-nt-dist-val');
+        if (lbl) lbl.textContent = String(v);
       });
 
       const syncAudio = () => {

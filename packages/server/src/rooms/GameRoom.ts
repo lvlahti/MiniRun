@@ -201,6 +201,10 @@ export class GameRoom {
   }
 
   private initPowerUpBoxes(): void {
+    if (!this.settings.powerUpsEnabled) {
+      this.powerUpBoxes = [];
+      return;
+    }
     this.powerUpBoxes = this.track.powerUpSpawns.map((pos, idx) => ({
       id: `pbox_${idx}`,
       position: { ...pos },
@@ -485,6 +489,8 @@ export class GameRoom {
 
     if (patch.mapId) {
       this.track = this.resolveTrackById(this.settings.mapId);
+    }
+    if (patch.mapId || patch.powerUpsEnabled !== undefined || patch.preset) {
       this.initPowerUpBoxes();
     }
     if (this.settings.weatherMode === 'fixed' && patch.weather) {

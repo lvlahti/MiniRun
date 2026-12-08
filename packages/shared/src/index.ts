@@ -11,6 +11,7 @@ export * from './data/lobbyLayout.js';
 export * from './track/types.js';
 export * from './track/spline.js';
 export * from './track/junctions.js';
+export * from './track/roadNetwork.js';
 export * from './track/geometry.js';
 export * from './track/maps.js';
 export * from './validation/trapFairness.js';

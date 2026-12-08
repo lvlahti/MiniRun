@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   ALL_POWERUP_IDS,
+  CustomMapProject,
   FIXED_DT,
   GADGET_REGISTRY,
   GadgetDynamicState,
@@ -19,6 +20,7 @@ import {
   TrapDynamicState,
   TrapId,
   TrapInstance,
+  Vec3,
   VehicleCustomization,
   VehicleLifeState,
   VehicleModelId,
@@ -49,12 +51,17 @@ import { AudioManager } from '../audio/AudioManager.js';
 import { CameraController, SpectatorMode } from '../graphics/CameraController.js';
 import { DestructionEffectSystem } from '../graphics/DestructionEffectSystem.js';
 import {
+  EditorSnapSettings,
+  EditorViewportController,
+} from '../graphics/EditorViewportController.js';
+import {
   GadgetVisualRig,
   createGadgetVisual,
   setGadgetGhostValidity,
   updateGadgetVisualAnimation,
 } from '../graphics/GadgetMeshFactory.js';
 import { LobbyShowroom } from '../graphics/LobbyShowroom.js';
+import { NameplateSystem, NametagTarget } from '../graphics/NameplateSystem.js';
 import { ParticleSystem } from '../graphics/ParticleSystem.js';
 import { PhysicsDebugRenderer } from '../graphics/PhysicsDebugRenderer.js';
 import { SkyEnvironment } from '../graphics/SkyEnvironment.js';
@@ -67,7 +74,7 @@ import {
   setTrapGhostValidity,
   updateTrapVisualAnimation,
 } from '../graphics/TrapMeshFactory.js';
-import { VehicleRig, createVehicleMesh, syncVehiclePlateAndLights } from '../graphics/VehicleMeshFactory.js';
+import { VehicleRig, createVehicleMesh, syncVehicleLights } from '../graphics/VehicleMeshFactory.js';
 import { WeatherSystem } from '../graphics/WeatherSystem.js';
 import { attachOrUpdateVehicleFlag } from '../graphics/FlagClothSystem.js';
 import { InputManager } from '../input/InputManager.js';
@@ -83,6 +90,7 @@ export type EngineMode =
   | 'lobby'
   | 'drafting'
   | 'building'
+  | 'map_editor'
   | 'countdown'
   | 'racing'
   | 'podium'
@@ -104,6 +112,11 @@ export class GameEngine {
   readonly weatherSystem = new WeatherSystem();
   readonly destructionFx = new DestructionEffectSystem();
   readonly lobbyShowroom = new LobbyShowroom();
+  readonly nameplates = new NameplateSystem();
+  readonly editorViewport = new EditorViewportController();
+  private podiumNametags: NametagTarget[] = [];
+  activeEditorProject: CustomMapProject | null = null;
+  getEditorSnapSettings?: () => EditorSnapSettings;
 
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -286,6 +299,9 @@ export class GameEngine {
     this.scene.add(this.weatherSystem.group);
     this.scene.add(this.destructionFx.group);
     this.scene.add(this.lobbyShowroom.group);
+    this.scene.add(this.nameplates.group);
+    this.editorOverlayGroup.add(this.editorViewport.root);
+    this.editorViewport.root.visible = false;
 
     this.applyQuality('high');
     this.setupMouseEvents(canvas);
@@ -328,9 +344,8 @@ export class GameEngine {
   setLocalDisplayName(name: string): void {
     this.localDisplayName = (name || 'Player').trim() || 'Player';
     if (this.showcaseRig) {
-      syncVehiclePlateAndLights(
+      syncVehicleLights(
         this.showcaseRig,
-        this.localDisplayName,
         LIGHT_HEADLIGHTS,
         this.totalTimeSec,
         true,
@@ -386,18 +401,46 @@ export class GameEngine {
 
   private setupMouseEvents(canvas: HTMLCanvasElement): void {
     canvas.addEventListener('contextmenu', (e) => {
-      if (this.mode === 'building' || this.mode === 'practice_build' || this.mode === 'lobby') e.preventDefault();
+      if (this.mode === 'building' || this.mode === 'practice_build' || this.mode === 'map_editor' || this.mode === 'lobby') {
+        e.preventDefault();
+      }
     });
 
     canvas.addEventListener('pointerdown', (e) => {
       this.audio.unlock();
       this.pointerDownX = e.clientX;
       this.pointerDownY = e.clientY;
+      const rect = canvas.getBoundingClientRect();
+      this.pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      this.pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
       if (this.mode === 'lobby') {
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
         this.dragButton = e.button;
         this.isDraggingCam = true;
+        return;
+      }
+      if (this.mode === 'map_editor') {
+        this.lastMouseX = e.clientX;
+        this.lastMouseY = e.clientY;
+        this.dragButton = e.button;
+        if (e.button === 2 || e.button === 1) {
+          this.isDraggingCam = true;
+          return;
+        }
+        if (e.button === 0 && this.activeEditorProject) {
+          const res = this.editorViewport.beginPointerDown(
+            this.pointerNdc.x,
+            this.pointerNdc.y,
+            this.camera,
+            this.activeEditorProject,
+            e.shiftKey
+          );
+          if (!res.consumed && e.shiftKey) {
+            this.isDraggingCam = true;
+          }
+        }
         return;
       }
       if (this.mode === 'racing' && this.camCtrl.mode === 'spectator') {
@@ -438,13 +481,31 @@ export class GameEngine {
           this.lobbyShowroom.rotateOrbit(dx, dy);
         } else if (this.camCtrl.mode === 'spectator') {
           this.camCtrl.rotateSpectatorLook(dx, dy);
-        } else if (this.mode === 'building' || this.mode === 'practice_build') {
+        } else if (this.mode === 'building' || this.mode === 'practice_build' || this.mode === 'map_editor') {
           if (this.dragButton === 2) {
             this.camCtrl.rotateBuilding(dx, dy);
           } else {
             this.camCtrl.panBuilding(dx, dy);
           }
         }
+      } else if (this.mode === 'map_editor' && this.activeEditorProject) {
+        const baseOpts = this.getEditorSnapSettings?.() ?? {
+          roadSnapEnabled: true,
+          snapDistanceM: 7.5,
+          gridSnapEnabled: false,
+          gridSizeM: 2,
+          angleSnapDeg: 15,
+          connectedMode: 'preserve_connected',
+          bypassSnap: false,
+          defaultElevationY: 14,
+        };
+        this.editorViewport.handlePointerMove(
+          this.pointerNdc.x,
+          this.pointerNdc.y,
+          this.camera,
+          this.activeEditorProject,
+          { ...baseOpts, bypassSnap: e.altKey }
+        );
       }
     });
 
@@ -456,6 +517,9 @@ export class GameEngine {
           this.onLobbyInspectChange?.(hitPid);
         }
       }
+      if (this.mode === 'map_editor') {
+        this.editorViewport.finishPointerUp();
+      }
       this.isDraggingCam = false;
       this.dragButton = -1;
     });
@@ -466,7 +530,7 @@ export class GameEngine {
         if (this.mode === 'lobby') {
           e.preventDefault();
           this.lobbyShowroom.zoomOrbit(e.deltaY);
-        } else if (this.mode === 'building' || this.mode === 'practice_build') {
+        } else if (this.mode === 'building' || this.mode === 'practice_build' || this.mode === 'map_editor') {
           e.preventDefault();
           this.camCtrl.zoomBuilding(e.deltaY);
         } else if (
@@ -491,6 +555,7 @@ export class GameEngine {
     this.input.gameplayActive = false;
     this.input.buildingActive = false;
     this.lobbyShowroom.group.visible = false;
+    this.nameplates.clear();
     this.clearRaceEntities();
     this.trackRenderer.clear();
     this.podiumGroup.clear();
@@ -538,9 +603,8 @@ export class GameEngine {
     this.sunLight.target.position.set(0, 0, 0);
 
     this.showcaseRig = createVehicleMesh(custom);
-    syncVehiclePlateAndLights(
+    syncVehicleLights(
       this.showcaseRig,
-      this.localDisplayName,
       LIGHT_HEADLIGHTS,
       this.totalTimeSec,
       true,
@@ -555,9 +619,8 @@ export class GameEngine {
     if (this.mode !== 'menu' && this.mode !== 'garage') return;
     if (this.showcaseRig) this.showcaseGroup.remove(this.showcaseRig.root);
     this.showcaseRig = createVehicleMesh(custom);
-    syncVehiclePlateAndLights(
+    syncVehicleLights(
       this.showcaseRig,
-      this.localDisplayName,
       LIGHT_HEADLIGHTS,
       this.totalTimeSec,
       true,
@@ -568,7 +631,13 @@ export class GameEngine {
 
   setTrack(track: TrackDefinition, weatherOverride?: WeatherKind): void {
     this.currentTrack = track;
-    this.trackRenderer.buildTrack(track);
+    const showPowerUps =
+      this.mode === 'map_editor'
+        ? true
+        : this.mode === 'practice_race' || this.mode === 'practice_build'
+          ? Boolean(this.practiceSettings.powerUpsEnabled)
+          : Boolean(this.roomState?.settings.powerUpsEnabled);
+    this.trackRenderer.buildTrack(track, { showPowerUps });
     const w =
       weatherOverride ??
       this.roomState?.activeWeather ??
@@ -639,7 +708,53 @@ export class GameEngine {
   }
 
   clearEditorOverlay(): void {
-    this.editorOverlayGroup.clear();
+    this.editorViewport.root.visible = false;
+    for (let i = this.editorOverlayGroup.children.length - 1; i >= 0; i--) {
+      const ch = this.editorOverlayGroup.children[i];
+      if (ch !== this.editorViewport.root) {
+        this.editorOverlayGroup.remove(ch);
+      }
+    }
+  }
+
+  enterCustomMapEditor(
+    project: CustomMapProject,
+    compiledTrack: TrackDefinition,
+    preserveCamera = false
+  ): void {
+    this.activeEditorProject = project;
+    this.mode = 'map_editor';
+    this.input.gameplayActive = false;
+    this.input.buildingActive = false;
+    this.lobbyShowroom.group.visible = false;
+    this.nameplates.clear();
+    this.showcaseGroup.clear();
+    this.podiumGroup.clear();
+    this.clearRaceEntities();
+    const spawnY = compiledTrack.segments[0]?.start.y ?? 14;
+    this.editorViewport.root.visible = true;
+    this.editorViewport.setGridElevation(spawnY);
+    this.setTrack(compiledTrack, 'sunny');
+    this.audio.stopEngine();
+    this.audio.setMusicPhase('building');
+    this.editorViewport.syncProjectVisuals(project);
+    this.camCtrl.mode = 'building';
+    if (!preserveCamera) {
+      this.editorViewport.frameAll(project, this.camCtrl);
+    }
+  }
+
+  refreshCustomMapEditor(project: CustomMapProject, compiledTrack: TrackDefinition): void {
+    const spawnY = compiledTrack.segments[0]?.start.y ?? 14;
+    this.activeEditorProject = project;
+    this.editorViewport.root.visible = true;
+    this.editorViewport.setGridElevation(spawnY);
+    if (this.mode !== 'map_editor') {
+      this.enterCustomMapEditor(project, compiledTrack, true);
+      return;
+    }
+    this.setTrack(compiledTrack, 'sunny');
+    this.editorViewport.syncProjectVisuals(project);
   }
 
   enterLobbyScene(room: RoomFullState): void {
@@ -689,6 +804,7 @@ export class GameEngine {
     this.input.gameplayActive = false;
     this.input.buildingActive = false;
     this.lobbyShowroom.group.visible = false;
+    this.nameplates.clear();
     this.showcaseGroup.clear();
     this.podiumGroup.clear();
     this.setTrack(room.track, room.activeWeather);
@@ -709,6 +825,7 @@ export class GameEngine {
     this.input.gameplayActive = false;
     this.input.buildingActive = true;
     this.lobbyShowroom.group.visible = false;
+    this.nameplates.clear();
     this.showcaseGroup.clear();
     this.podiumGroup.clear();
     this.setTrack(room.track, isPractice ? this.practiceSettings.weather : room.activeWeather);
@@ -1165,13 +1282,19 @@ export class GameEngine {
     this.audio.startEngine();
   }
 
-  startPracticeRace(track: TrackDefinition, custom: VehicleCustomization): void {
+  startPracticeRace(
+    track: TrackDefinition,
+    custom: VehicleCustomization,
+    spawnOverride?: { position: Vec3; yaw: number }
+  ): void {
     this.localCustomization = custom;
     this.currentTrack = track;
     this.mode = 'practice_race';
     this.input.buildingActive = false;
     this.input.gameplayActive = true;
+    this.editorViewport.root.visible = false;
     this.lobbyShowroom.group.visible = false;
+    this.nameplates.clear();
     this.showcaseGroup.clear();
     this.podiumGroup.clear();
     if (this.ghostRig) {
@@ -1196,12 +1319,14 @@ export class GameEngine {
     for (const g of this.practiceGadgets) {
       this.practiceGadgetStates.set(g.id, createGadgetRuntimeState(g));
     }
-    this.practiceBoxes = track.powerUpSpawns.map((pos, idx) => ({
-      id: `pbox_${idx}`,
-      position: { ...pos },
-      active: true,
-      respawnTimer: 0,
-    }));
+    this.practiceBoxes = this.practiceSettings.powerUpsEnabled
+      ? track.powerUpSpawns.map((pos, idx) => ({
+          id: `pbox_${idx}`,
+          position: { ...pos },
+          active: true,
+          respawnTimer: 0,
+        }))
+      : [];
     this.practiceTempOils = [];
     this.practiceElapsedMs = 0;
     this.practiceCountdown = 0;
@@ -1218,6 +1343,16 @@ export class GameEngine {
       turboRemainingSec: this.practiceSettings.turboDurationSec,
       turboBonusKmh: this.practiceSettings.turboSpeedBonusKmh,
     });
+    if (spawnOverride) {
+      ctx.state.position = {
+        x: spawnOverride.position.x,
+        y: spawnOverride.position.y + 0.55,
+        z: spawnOverride.position.z,
+      };
+      ctx.state.yaw = spawnOverride.yaw;
+      ctx.respawnPos = { ...ctx.state.position };
+      ctx.respawnYaw = spawnOverride.yaw;
+    }
     this.localPredCtx = ctx;
     this.sync.capturePreStep(ctx.state);
     this.sync.capturePostStep(ctx.state);
@@ -1354,6 +1489,7 @@ export class GameEngine {
     this.trackRenderer.clear();
     this.showcaseGroup.clear();
     this.podiumGroup.clear();
+    this.podiumNametags = [];
 
     this.applyWeatherState('sunny', 0.5, false);
 
@@ -1373,8 +1509,15 @@ export class GameEngine {
       const rig = createVehicleMesh(player?.customization ?? this.localCustomization);
       rig.root.position.set(xOffsets[idx], heights[idx] + 0.1, 0);
       rig.root.rotation.y = 0.25 * (idx === 1 ? 1 : idx === 2 ? -1 : 0);
-      syncVehiclePlateAndLights(rig, st.playerName, LIGHT_HEADLIGHTS, this.totalTimeSec, false, false);
+      syncVehicleLights(rig, LIGHT_HEADLIGHTS, this.totalTimeSec, false, false);
       this.podiumGroup.add(rig.root);
+      this.podiumNametags.push({
+        id: st.playerId,
+        name: st.playerName,
+        position: { x: xOffsets[idx], y: heights[idx] + 0.1, z: 0 },
+        color: player?.avatarColor ?? player?.customization.primaryColor ?? colors[idx],
+        isLocal: st.playerId === this.net.playerId,
+      });
     });
 
     this.particles.emitConfettiBurst({ x: 0, y: 5, z: 0 });
@@ -1401,6 +1544,7 @@ export class GameEngine {
     }
     this.clearEraserHighlight();
     this.particles.clear();
+    this.nameplates.clear();
     this.lastLifeStateMap.clear();
     this.localPredCtx = null;
   }
@@ -1491,6 +1635,7 @@ export class GameEngine {
       }
       this.particles.update(dt);
       this.camCtrl.update(this.camera, dt, this.totalTimeSec);
+      this.nameplates.update(this.podiumNametags, this.camera);
       return;
     }
 
@@ -1503,6 +1648,23 @@ export class GameEngine {
 
     // Drafting & Building mode raycast ghost preview
     if (this.mode === 'drafting') {
+      this.camCtrl.update(this.camera, dt, this.totalTimeSec);
+      return;
+    }
+
+    if (this.mode === 'map_editor') {
+      const f =
+        (this.input.isKeyHeld('KeyW') || this.input.isKeyHeld('ArrowUp') ? 1 : 0) -
+        (this.input.isKeyHeld('KeyS') || this.input.isKeyHeld('ArrowDown') ? 1 : 0);
+      const r =
+        (this.input.isKeyHeld('KeyD') || this.input.isKeyHeld('ArrowRight') ? 1 : 0) -
+        (this.input.isKeyHeld('KeyA') || this.input.isKeyHeld('ArrowLeft') ? 1 : 0);
+      const u =
+        (this.input.isKeyHeld('Space') || this.input.isKeyHeld('KeyE') ? 1 : 0) -
+        (this.input.isKeyHeld('KeyQ') || this.input.isKeyHeld('KeyC') ? 1 : 0);
+      const sprint = this.input.isKeyHeld('ShiftLeft') || this.input.isKeyHeld('ShiftRight');
+      this.camCtrl.moveBuildingCamera(r, u, f, sprint, dt);
+      this.weatherSystem.update(dt, this.camera.position, this.totalTimeSec);
       this.camCtrl.update(this.camera, dt, this.totalTimeSec);
       return;
     }
@@ -1540,6 +1702,7 @@ export class GameEngine {
     // Lobby mode (Interactive 3D Showroom)
     if (this.mode === 'lobby') {
       this.lobbyShowroom.update(dt, this.totalTimeSec, this.camera, this.quality);
+      this.nameplates.update(this.lobbyShowroom.getNametagTargets(this.net.playerId), this.camera);
       this.weatherSystem.update(dt, this.camera.position, this.totalTimeSec);
       return;
     }
@@ -1739,6 +1902,35 @@ export class GameEngine {
     // Update camera AFTER interpolated vehicle transforms, then update 3D audio listener
     this.camCtrl.rearViewActive = this.input.isRearViewActive();
     this.camCtrl.update(this.camera, dt, this.totalTimeSec, camTarget);
+
+    // Floating Cartoon Nametags (username-only, raycast obstacle occlusion & distance fade)
+    const nametagTargets: NametagTarget[] = [];
+    if (renderLocalState && !renderLocalState.eliminated && renderLocalState.respawnTimer <= 0) {
+      const localId = isPractice ? 'local' : this.net.playerId ?? 'local';
+      const localPlayer = !isPractice
+        ? this.roomState?.players.find((p) => p.id === this.net.playerId)
+        : undefined;
+      nametagTargets.push({
+        id: localId,
+        name: localPlayer?.name ?? this.localDisplayName,
+        position: renderLocalState.position,
+        color: localPlayer?.avatarColor ?? this.localCustomization.primaryColor ?? '#38bdf8',
+        isLocal: true,
+      });
+    }
+    for (const [pid, st] of sampledRemotes.entries()) {
+      if (st.eliminated || st.respawnTimer > 0) continue;
+      const player = this.roomState?.players.find((p) => p.id === pid);
+      if (!player) continue;
+      nametagTargets.push({
+        id: pid,
+        name: player.name,
+        position: st.position,
+        color: player.avatarColor ?? player.customization.primaryColor ?? '#fb7185',
+        isLocal: false,
+      });
+    }
+    this.nameplates.update(nametagTargets, this.camera, this.trackRenderer.group.children);
     this.camera.getWorldDirection(this.scratchCamFwd);
     this.scratchCamUp.copy(this.camera.up);
     this.audio.updateListener(this.camera.position, this.scratchCamFwd, this.scratchCamUp);
@@ -1824,28 +2016,30 @@ export class GameEngine {
     this.practiceElapsedMs += FIXED_DT * 1000;
     const input = this.input.sampleRaceInput();
 
-    if (input.usePowerUp && this.localPredCtx.state.activePowerUp) {
-      activateVehiclePowerUp(this.localPredCtx, [this.localPredCtx], (pos, ownerId) => {
-        this.practiceTempOils.push({ id: `oil_${Date.now()}`, position: pos, ownerId, ttl: 8 });
-      });
-    }
+    if (this.practiceSettings.powerUpsEnabled) {
+      if (input.usePowerUp && this.localPredCtx.state.activePowerUp) {
+        activateVehiclePowerUp(this.localPredCtx, [this.localPredCtx], (pos, ownerId) => {
+          this.practiceTempOils.push({ id: `oil_${Date.now()}`, position: pos, ownerId, ttl: 8 });
+        });
+      }
 
-    for (const box of this.practiceBoxes) {
-      if (!box.active) {
-        box.respawnTimer -= FIXED_DT;
-        if (box.respawnTimer <= 0) box.active = true;
-      } else if (
-        !this.localPredCtx.state.activePowerUp &&
-        Math.hypot(
-          this.localPredCtx.state.position.x - box.position.x,
-          this.localPredCtx.state.position.y - box.position.y,
-          this.localPredCtx.state.position.z - box.position.z
-        ) < 2.6
-      ) {
-        box.active = false;
-        box.respawnTimer = 7;
-        this.localPredCtx.state.activePowerUp =
-          ALL_POWERUP_IDS[Math.floor(Math.random() * ALL_POWERUP_IDS.length)];
+      for (const box of this.practiceBoxes) {
+        if (!box.active) {
+          box.respawnTimer -= FIXED_DT;
+          if (box.respawnTimer <= 0) box.active = true;
+        } else if (
+          !this.localPredCtx.state.activePowerUp &&
+          Math.hypot(
+            this.localPredCtx.state.position.x - box.position.x,
+            this.localPredCtx.state.position.y - box.position.y,
+            this.localPredCtx.state.position.z - box.position.z
+          ) < 2.6
+        ) {
+          box.active = false;
+          box.respawnTimer = 7;
+          this.localPredCtx.state.activePowerUp =
+            ALL_POWERUP_IDS[Math.floor(Math.random() * ALL_POWERUP_IDS.length)];
+        }
       }
     }
 
@@ -2024,17 +2218,17 @@ export class GameEngine {
       }
     }
 
-    // 3D Personalized Rear License Plate + Headlights / Brake / Reverse / Signals
+    // Headlights / Brake / Reverse / Signals
     const weatherLights =
       this.activeWeather === 'night' || this.activeWeather === 'foggy' ? LIGHT_HEADLIGHTS : 0;
-    syncVehiclePlateAndLights(
+    syncVehicleLights(
       rig,
-      playerName,
       (st.lightFlags ?? 0) | weatherLights,
       this.totalTimeSec,
       isLocalRig,
       this.dynamicLightingEnabled
     );
+    void playerName;
 
     for (const f of rig.nitroFlames) {
       f.visible = st.isBoosting;

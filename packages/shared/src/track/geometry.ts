@@ -72,11 +72,11 @@ function querySplineSurface(
     const maxW = Math.max(s0.width, s1.width) * 0.5 + marginPad + 4;
     if (Math.abs(x - midX) > maxW || Math.abs(z - midZ) > maxW) continue;
 
-    // Signed longitudinal distance to cross-section planes at s0 and s1
+    // Signed longitudinal distance to cross-section planes at s0 and s1 (small seam margin prevents drop-outs)
     const d0 = (x - s0.position.x) * s0.tangent.x + (z - s0.position.z) * s0.tangent.z;
     const d1 = (s1.position.x - x) * s1.tangent.x + (s1.position.z - z) * s1.tangent.z;
 
-    if (d0 < -0.35 || d1 < -0.35) continue;
+    if (d0 < -0.55 || d1 < -0.55) continue;
 
     const totalD = d0 + d1;
     const u = totalD > 0.0001 ? clamp(d0 / totalD, 0, 1) : 0.5;
@@ -208,11 +208,11 @@ export function queryTrackSurface(
   let bestHit: SurfaceHit | null = null;
   let bestDyScore = Infinity;
 
-  const consider = (cand: SurfaceHit | null) => {
+  const consider = (cand: SurfaceHit | null, preferOnTie = false) => {
     if (!cand) return;
     if (isPointInTrackHole(track, x, cand.surfaceY, z)) return;
     const dy = y - cand.surfaceY;
-    const score = dy >= -0.35 ? Math.abs(dy) : Math.abs(dy) * 3.0;
+    const score = (dy >= -0.35 ? Math.abs(dy) : Math.abs(dy) * 3.0) - (preferOnTie ? 0.08 : 0);
     if (score < bestDyScore) {
       bestDyScore = score;
       bestHit = cand;
@@ -296,8 +296,8 @@ export function queryTrackSurface(
     consider(best);
   }
 
-  consider(queryJunctionSurface(track, x, y, z, maxStepUp));
-  consider(queryTiltBridgeSurface(track, x, y, z, raceElapsedMs, maxStepUp));
+  consider(queryJunctionSurface(track, x, y, z, maxStepUp), true);
+  consider(queryTiltBridgeSurface(track, x, y, z, raceElapsedMs, maxStepUp), true);
 
   return applyExtraTrackFeatures(track, bestHit, x, z);
 }

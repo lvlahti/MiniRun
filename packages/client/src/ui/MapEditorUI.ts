@@ -1,616 +1,1046 @@
 import {
+  ConnectedEditMode,
   CustomMapProject,
+  DEFAULT_ROAD_THICKNESS,
+  EDITOR_MAX_JSON_BYTES,
+  EDITOR_MAX_PIECES,
   EDITOR_PIECE_CATALOG,
   EditorPieceCategory,
   EditorPieceInstance,
   EditorPieceKind,
+  MAX_ROAD_THICKNESS,
+  MIN_ROAD_THICKNESS,
   MapTheme,
+  RoadValidationIssue,
   TrackDefinition,
+  Vec3,
+  clamp,
   compileCustomMapProject,
   createDefaultEditorPiece,
   createEmptyMapProject,
-  findBestEndpointSnap,
-  getPieceEndpoints,
+  duplicatePiecesGroup,
+  findBestMagneticSnap,
+  getPieceConnectors,
+  migrateCustomMapProject,
   validateCustomMapProject,
 } from '@rouzrun/shared';
 import { AudioManager } from '../audio/AudioManager.js';
 import { GameEngine } from '../engine/GameEngine.js';
+import { EditorCameraSnapshot, EditorViewPreset } from '../graphics/CameraController.js';
+import { EditorSnapSettings } from '../graphics/EditorViewportController.js';
+import { getRoadPieceThumbnail } from '../graphics/RoadThumbnailRenderer.js';
+import { t } from '../i18n/i18n.js';
 import { NetworkClient } from '../network/NetworkClient.js';
 import { showToast } from './Toast.js';
 
-const PIECE_CATEGORIES: Array<{ key: EditorPieceCategory | 'all'; label: string }> = [
-  { key: 'all', label: 'All' },
-  { key: 'roads', label: 'Roads' },
-  { key: 'curves', label: 'Curves' },
-  { key: 'junctions', label: 'Junctions' },
-  { key: 'elevation', label: 'Stunts' },
-  { key: 'hazards', label: 'Hazards' },
-  { key: 'special', label: 'Zones' },
+export const CUSTOM_MAPS_STORAGE_KEY = 'rouzrun_custom_maps_v1';
+const CUSTOM_MAPS_V1_BACKUP_KEY = 'rouzrun_custom_maps_v1_backup';
+
+export type TestDriveSpawnChoice = 'start_grid' | 'selected_piece' | 'selected_checkpoint';
+
+const CATEGORY_ORDER: Array<{ id: EditorPieceCategory; icon: string; fallbackLabel: string }> = [
+  { id: 'straight', icon: '🛣️', fallbackLabel: 'Straight' },
+  { id: 'curves', icon: '↪️', fallbackLabel: 'Curves' },
+  { id: 'intersections', icon: '➕', fallbackLabel: 'Junctions' },
+  { id: 'ramps', icon: '📐', fallbackLabel: 'Ramps' },
+  { id: 'bridges', icon: '🌉', fallbackLabel: 'Bridges' },
+  { id: 'start_finish', icon: '🏁', fallbackLabel: 'Start/Finish' },
+  { id: 'checkpoints', icon: '🚩', fallbackLabel: 'Checkpoints' },
+  { id: 'stunts', icon: '🌀', fallbackLabel: 'Stunts' },
+  { id: 'gameplay', icon: '⚡', fallbackLabel: 'Gameplay' },
+  { id: 'decor', icon: '🌲', fallbackLabel: 'Decor' },
 ];
 
+const THEME_LABELS: Record<MapTheme, string> = {
+  sky_islands: 'Sky Islands',
+  candy_chaos: 'Candy Chaos',
+  lava_factory: 'Lava Factory',
+  neon_city: 'Neon City',
+  frozen_madness: 'Frozen Madness',
+  jungle_ruins: 'Jungle Ruins',
+  space_station: 'Space Station',
+  toy_room: 'Toy Room',
+  pirate_island: 'Pirate Island',
+  cartoon_city: 'Cartoon City',
+};
+
+function injectEditorStylesOnce(): void {
+  if (typeof document === 'undefined' || document.getElementById('rr-pro-editor-styles')) return;
+  const style = document.createElement('style');
+  style.id = 'rr-pro-editor-styles';
+  style.textContent = `
+    .rr-ed-root { position:fixed; inset:0; pointer-events:none; display:flex; flex-direction:column; justify-content:space-between; font-family:inherit; z-index:20; color:#f8fafc; }
+    .rr-ed-bar { pointer-events:auto; display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; background:rgba(15,23,42,0.92); backdrop-filter:blur(10px); border-bottom:1px solid rgba(148,163,184,0.22); flex-wrap:wrap; }
+    .rr-ed-group { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+    .rr-ed-mid { flex:1; display:flex; justify-content:space-between; align-items:stretch; overflow:hidden; position:relative; min-height:0; }
+    .rr-ed-sidebar { pointer-events:auto; width:264px; max-width:28vw; background:rgba(15,23,42,0.9); backdrop-filter:blur(10px); border-right:1px solid rgba(148,163,184,0.2); display:flex; flex-direction:column; transition:width .18s ease, transform .18s ease; overflow:hidden; }
+    .rr-ed-sidebar.collapsed { width:44px; }
+    .rr-ed-right { pointer-events:auto; width:260px; max-width:28vw; background:rgba(15,23,42,0.9); backdrop-filter:blur(10px); border-left:1px solid rgba(148,163,184,0.2); display:flex; flex-direction:column; overflow-y:auto; padding:10px; gap:10px; }
+    .rr-ed-cats { display:flex; flex-wrap:wrap; gap:4px; padding:8px; border-bottom:1px solid rgba(148,163,184,0.16); }
+    .rr-ed-cat-btn { padding:4px 7px; font-size:11px; border-radius:7px; border:1px solid rgba(148,163,184,0.25); background:rgba(30,41,59,0.75); color:#cbd5e1; cursor:pointer; white-space:nowrap; }
+    .rr-ed-cat-btn.active { background:#0284c7; color:#fff; border-color:#38bdf8; font-weight:700; }
+    .rr-ed-palette { flex:1; overflow-y:auto; padding:8px; display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; align-content:start; }
+    .rr-ed-tile { display:flex; flex-direction:column; gap:4px; background:rgba(30,41,59,0.85); border:1.5px solid rgba(148,163,184,0.24); border-radius:10px; padding:6px; cursor:grab; user-select:none; transition:border-color .14s, transform .12s; touch-action:none; }
+    .rr-ed-tile:hover { border-color:#38bdf8; transform:translateY(-1px); }
+    .rr-ed-tile img { width:100%; height:66px; object-fit:cover; border-radius:6px; pointer-events:none; background:#0f172a; }
+    .rr-ed-tile-title { font-size:11px; font-weight:600; color:#e2e8f0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; text-align:center; }
+    .rr-ed-camhud { pointer-events:auto; position:absolute; top:10px; left:10px; max-width:calc(100% - 166px); flex-wrap:wrap; display:flex; align-items:center; gap:5px; padding:5px 9px; border-radius:12px; background:rgba(15,23,42,0.86); border:1px solid rgba(148,163,184,0.25); font-size:12px; }
+    .rr-ed-viewcube { pointer-events:auto; position:absolute; top:10px; right:10px; display:flex; flex-direction:column; gap:4px; align-items:center; padding:6px; border-radius:10px; background:rgba(15,23,42,0.86); border:1px solid rgba(56,189,248,0.35); }
+    .rr-ed-cursorpill { pointer-events:none; position:absolute; bottom:10px; left:50%; transform:translateX(-50%); padding:4px 12px; border-radius:999px; background:rgba(15,23,42,0.85); border:1px solid rgba(148,163,184,0.3); font-size:11px; color:#cbd5e1; }
+    .rr-ed-dragbadge { position:fixed; pointer-events:none; z-index:999; padding:4px 9px; border-radius:8px; background:rgba(15,23,42,0.92); border:1.5px solid #38bdf8; color:#fff; font-size:12px; font-weight:700; display:none; box-shadow:0 8px 24px rgba(0,0,0,0.45); transform:translate(14px, 14px); }
+    .rr-ed-btn { padding:5px 10px; border-radius:8px; border:1px solid rgba(148,163,184,0.3); background:rgba(30,41,59,0.9); color:#f8fafc; font-size:12px; font-weight:600; cursor:pointer; }
+    .rr-ed-btn:hover { border-color:#38bdf8; }
+    .rr-ed-btn.primary { background:linear-gradient(135deg,#0284c7,#2563eb); border-color:#38bdf8; }
+    .rr-ed-btn.success { background:linear-gradient(135deg,#16a34a,#15803d); border-color:#4ade80; }
+    .rr-ed-btn.danger { background:rgba(220,38,38,0.85); border-color:#f87171; }
+    .rr-ed-btn.active { background:#0284c7; border-color:#7dd3fc; }
+    .rr-ed-input, .rr-ed-select { background:#0f172a; color:#f8fafc; border:1px solid rgba(148,163,184,0.32); border-radius:6px; padding:4px 7px; font-size:12px; }
+    .rr-ed-card { background:rgba(30,41,59,0.72); border:1px solid rgba(148,163,184,0.2); border-radius:10px; padding:8px; display:flex; flex-direction:column; gap:6px; }
+    .rr-ed-row { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:12px; }
+    .rr-ed-issue { text-align:left; width:100%; padding:5px 7px; border-radius:6px; font-size:11px; cursor:pointer; border:1px solid rgba(255,255,255,0.12); background:rgba(15,23,42,0.8); color:#e2e8f0; }
+    .rr-ed-issue.error { border-color:#f87171; color:#fecaca; }
+    .rr-ed-issue.warning { border-color:#fbbf24; color:#fef08a; }
+    .rr-ed-status { padding:4px 10px; border-radius:999px; font-size:11px; font-weight:800; cursor:pointer; }
+    .rr-ed-status.ready { background:rgba(22,163,74,0.25); border:1px solid #4ade80; color:#86efac; }
+    .rr-ed-status.warnings { background:rgba(217,119,6,0.28); border:1px solid #fbbf24; color:#fde68a; }
+    .rr-ed-status.invalid { background:rgba(220,38,38,0.28); border:1px solid #f87171; color:#fecaca; }
+  `;
+  document.head.appendChild(style);
+}
+
+export function loadSavedCustomMaps(): CustomMapProject[] {
+  try {
+    const rawStr = localStorage.getItem(CUSTOM_MAPS_STORAGE_KEY);
+    if (!rawStr) return [];
+    const parsed = JSON.parse(rawStr);
+    if (!Array.isArray(parsed)) return [];
+    let needsMigrationBackup = false;
+    const migrated: CustomMapProject[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      if (!item.schemaVersion || item.schemaVersion < 2) needsMigrationBackup = true;
+      migrated.push(migrateCustomMapProject(item as CustomMapProject));
+    }
+    if (needsMigrationBackup && !localStorage.getItem(CUSTOM_MAPS_V1_BACKUP_KEY)) {
+      localStorage.setItem(CUSTOM_MAPS_V1_BACKUP_KEY, rawStr);
+    }
+    return migrated;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomMapProjects(list: CustomMapProject[]): void {
+  try {
+    localStorage.setItem(CUSTOM_MAPS_STORAGE_KEY, JSON.stringify(list.slice(0, 24)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function escapeHtml(text: string): string {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export class MapEditorController {
-  private project: CustomMapProject = createEmptyMapProject();
-  private undoStack: string[] = [];
-  private redoStack: string[] = [];
-  private selectedPieceId: string | null = 'pc_start';
-  private activeCategory: EditorPieceCategory | 'all' = 'all';
+  project: CustomMapProject;
+  private undoStack: EditorPieceInstance[][] = [];
+  private redoStack: EditorPieceInstance[][] = [];
+
+  private activeCategory: EditorPieceCategory = 'straight';
   private searchQuery = '';
-  private snapEnabled = true;
-  private gridEnabled = true;
-  private unlocked = false;
-  private configured = true;
-  private lockError = '';
-  private myMapsOpen = false;
-  private serverMaps: Array<{ id: string; name: string; author: string; theme?: string; version: number; project?: CustomMapProject; definition: TrackDefinition }> = [];
+  private sidebarCollapsed = false;
+
+  snapSettings: EditorSnapSettings = {
+    roadSnapEnabled: true,
+    snapDistanceM: 7.5,
+    gridSnapEnabled: false,
+    gridSizeM: 2,
+    angleSnapDeg: 15,
+    connectedMode: 'preserve_connected',
+    bypassSnap: false,
+    defaultElevationY: 14,
+  };
+
+  private spawnChoice: TestDriveSpawnChoice = 'start_grid';
+  private container: HTMLElement | null = null;
+  private paletteDragKind: EditorPieceKind | null = null;
+  private paletteDragStartX = 0;
+  private paletteDragStartY = 0;
+  private paletteDragMoved = false;
+  private dragBadgeEl: HTMLDivElement | null = null;
+  private cursorPillEl: HTMLDivElement | null = null;
+  private lastDropCoord: Vec3 | null = null;
+  private lastDropYaw = 0;
+  private lastDropValid = true;
+  private lastDropWidth = 15;
+  private lastDropBanking = 0;
+  private lastCompiledTrack: TrackDefinition;
+
+  private boundKeyDown: (e: KeyboardEvent) => void;
+  private boundPointerMove: (e: PointerEvent) => void;
+  private boundPointerUp: (e: PointerEvent) => void;
 
   constructor(
     private engine: GameEngine,
     private audio: AudioManager,
     private net: NetworkClient,
-    private onTestTrack: (track: TrackDefinition) => void,
-    private onExit: () => void
+    private onTestDrive: (
+      track: TrackDefinition,
+      spawnOverride?: { position: Vec3; yaw: number },
+      returnToEditor?: () => void
+    ) => void,
+    private onExit: () => void,
+    initialProject?: CustomMapProject
   ) {
-    // Seed a clean starter 3-piece layout in empty sky so Start + Grid are immediately visible
-    const p1 = createDefaultEditorPiece('straight_med', { id: 'pc_1', position: { x: 0, y: 14, z: 32 }, rotationY: 0 });
-    const p2 = createDefaultEditorPiece('checkpoint', { id: 'pc_cp', position: { x: 0, y: 14, z: 74 }, rotationY: 0 });
-    const p3 = createDefaultEditorPiece('finish_line', { id: 'pc_fin', position: { x: 0, y: 14, z: 94 }, rotationY: 0 });
-    this.project.pieces.push(p1, p2, p3);
-    this.selectedPieceId = 'pc_1';
+    injectEditorStylesOnce();
+    const saved = loadSavedCustomMaps();
+    this.project = initialProject
+      ? migrateCustomMapProject(structuredClone(initialProject))
+      : saved[0]
+        ? structuredClone(saved[0])
+        : createEmptyMapProject();
+
+    this.lastCompiledTrack = compileCustomMapProject(this.project);
+    this.engine.editorViewport.setSelection(
+      this.project.pieces[0] ? [this.project.pieces[0].id] : [],
+      this.project.pieces[0]?.id ?? null
+    );
+
+    this.boundKeyDown = this.handleKeyDown.bind(this);
+    this.boundPointerMove = this.handleWindowPointerMove.bind(this);
+    this.boundPointerUp = this.handleWindowPointerUp.bind(this);
+  }
+
+  private bindViewportCallbacks(): void {
+    this.engine.getEditorSnapSettings = () => ({ ...this.snapSettings });
+
+    this.engine.editorViewport.onSelectionChange = () => {
+      if (this.container) {
+        this.engine.editorViewport.syncProjectVisuals(this.project);
+        this.renderRightInspectorOnly();
+      }
+    };
+
+    this.engine.editorViewport.onLiveDragPieces = (livePieces) => {
+      this.project.pieces = livePieces;
+      this.project.updatedAt = Date.now();
+      this.lastCompiledTrack = compileCustomMapProject(this.project);
+      this.engine.refreshCustomMapEditor(this.project, this.lastCompiledTrack);
+      this.renderRightInspectorOnly();
+    };
+
+    this.engine.editorViewport.onCommitDrag = (beforePieces, afterPieces) => {
+      this.undoStack.push(beforePieces);
+      if (this.undoStack.length > 50) this.undoStack.shift();
+      this.redoStack.length = 0;
+      this.project.pieces = afterPieces;
+      this.project.updatedAt = Date.now();
+      this.rebuildAndSync(true);
+    };
+
+    this.engine.editorViewport.onCursorWorldMove = (pos, state) => {
+      if (!this.cursorPillEl) return;
+      const badge = state === 'snapped' ? '🧲 SNAPPED' : state === 'invalid' ? '⛔ OVERLAP' : '📍 FREE';
+      this.cursorPillEl.textContent = `${badge} · X:${pos.x.toFixed(1)}  Y:${pos.y.toFixed(1)}  Z:${pos.z.toFixed(1)}  (Alt = bypass snap)`;
+    };
+  }
+
+  private unbindListeners(): void {
+    window.removeEventListener('keydown', this.boundKeyDown);
+    window.removeEventListener('pointermove', this.boundPointerMove);
+    window.removeEventListener('pointerup', this.boundPointerUp);
   }
 
   private pushUndoSnapshot(): void {
-    this.undoStack.push(JSON.stringify(this.project));
-    if (this.undoStack.length > 40) this.undoStack.shift();
-    this.redoStack = [];
+    this.undoStack.push(structuredClone(this.project.pieces));
+    if (this.undoStack.length > 50) this.undoStack.shift();
+    this.redoStack.length = 0;
   }
 
-  private syncViewport(): void {
-    const compiled = compileCustomMapProject(this.project);
-    const sel = this.project.pieces.find((p) => p.id === this.selectedPieceId) ?? null;
-    const ep = sel ? getPieceEndpoints(sel) : null;
-    this.engine.enterEditorScene(compiled, {
-      showGrid: this.gridEnabled,
-      highlight: sel ? sel.position : null,
-      handles: ep ? { start: ep.entry.position, end: ep.exit.position } : null,
-      snapPoint: ep ? ep.exit.position : null,
-    });
-    if (sel) {
-      this.engine.camCtrl.focusBuildingOn(sel.position.x, sel.position.y + 2, sel.position.z);
+  private undo(): void {
+    const prev = this.undoStack.pop();
+    if (!prev) return;
+    this.redoStack.push(structuredClone(this.project.pieces));
+    this.project.pieces = prev;
+    this.project.updatedAt = Date.now();
+    this.rebuildAndSync(false);
+  }
+
+  private redo(): void {
+    const next = this.redoStack.pop();
+    if (!next) return;
+    this.undoStack.push(structuredClone(this.project.pieces));
+    this.project.pieces = next;
+    this.project.updatedAt = Date.now();
+    this.rebuildAndSync(false);
+  }
+
+  private rebuildAndSync(preserveCam = true): void {
+    this.lastCompiledTrack = compileCustomMapProject(this.project);
+    this.engine.enterCustomMapEditor(this.project, this.lastCompiledTrack, preserveCam);
+    this.renderUIContents();
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    if (!this.container) return;
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') {
+      e.preventDefault();
+      if (e.shiftKey) this.redo();
+      else this.undo();
+    } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') {
+      e.preventDefault();
+      this.redo();
+    } else if ((e.ctrlKey || e.metaKey) && e.code === 'KeyD') {
+      e.preventDefault();
+      this.duplicateSelected();
+    } else if (e.code === 'Delete' || e.code === 'Backspace') {
+      e.preventDefault();
+      this.deleteSelected();
+    } else if (e.code === 'KeyF') {
+      e.preventDefault();
+      this.engine.editorViewport.focusSelection(this.project, this.engine.camCtrl);
+    } else if (e.code === 'Home') {
+      e.preventDefault();
+      this.engine.editorViewport.frameAll(this.project, this.engine.camCtrl);
+    } else if (e.code === 'Escape') {
+      if (this.paletteDragKind) {
+        this.cancelPaletteDrag();
+      } else {
+        this.engine.editorViewport.setSelection([], null);
+        this.engine.editorViewport.syncProjectVisuals(this.project);
+        this.renderRightInspectorOnly();
+      }
+    }
+  }
+
+  private handleWindowPointerMove(e: PointerEvent): void {
+    if (!this.paletteDragKind || !this.container) return;
+    const dist = Math.hypot(e.clientX - this.paletteDragStartX, e.clientY - this.paletteDragStartY);
+    if (dist > 6) this.paletteDragMoved = true;
+
+    if (this.dragBadgeEl) {
+      this.dragBadgeEl.style.display = this.paletteDragMoved ? 'block' : 'none';
+      this.dragBadgeEl.style.left = `${e.clientX}px`;
+      this.dragBadgeEl.style.top = `${e.clientY}px`;
+    }
+
+    const canvas = this.engine.renderer.domElement;
+    const rect = canvas.getBoundingClientRect();
+    const overSidebar = e.clientX < (this.sidebarCollapsed ? 48 : 268);
+    if (!overSidebar && e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
+      const ndcX = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      const ndcY = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      const selected = this.getPrimarySelectedPiece();
+      const baseYaw = selected?.rotationY ?? 0;
+      const dropRes = this.engine.editorViewport.updatePaletteDragPreview(
+        this.paletteDragKind,
+        ndcX,
+        ndcY,
+        this.engine.camera,
+        this.project,
+        {
+          ...this.snapSettings,
+          bypassSnap: e.altKey,
+          defaultElevationY: selected?.position.y ?? 14,
+        },
+        baseYaw
+      );
+      this.lastDropCoord = dropRes.position;
+      this.lastDropYaw = dropRes.rotationY;
+      this.lastDropValid = dropRes.valid;
+      this.lastDropWidth = dropRes.width;
+      this.lastDropBanking = dropRes.bankingDeg;
+      if (this.dragBadgeEl) {
+        this.dragBadgeEl.style.borderColor = !dropRes.valid ? '#ef4444' : dropRes.snapped ? '#22c55e' : '#eab308';
+      }
     } else {
-      this.engine.camCtrl.focusBuildingOn(0, 14, 30);
+      this.lastDropCoord = null;
+      this.engine.editorViewport.clearGhostPreview();
     }
   }
 
-  async render(container: HTMLElement): Promise<void> {
-    try {
-      const res = await fetch(`${this.net.apiBase}/api/editor/status`, { credentials: 'include' });
-      const data = (await res.json()) as { configured?: boolean; unlocked?: boolean };
-      this.configured = Boolean(data.configured);
-      this.unlocked = Boolean(data.unlocked);
-    } catch {
-      this.unlocked = false;
-    }
+  private handleWindowPointerUp(e: PointerEvent): void {
+    if (!this.paletteDragKind) return;
+    const kind = this.paletteDragKind;
+    const moved = this.paletteDragMoved;
+    const dropCoord = this.lastDropCoord;
+    const dropYaw = this.lastDropYaw;
+    const dropValid = this.lastDropValid;
+    const dropWidth = this.lastDropWidth;
+    const dropBank = this.lastDropBanking;
 
-    if (!this.unlocked) {
-      this.renderAuthGate(container);
+    this.cancelPaletteDrag();
+
+    if (!moved) {
+      // Quick click fallback: snap onto primary selected piece exit (or insert near camera target)
+      this.insertPieceSmart(kind);
       return;
     }
 
-    await this.refreshServerMaps();
-    this.syncViewport();
-    this.renderWorkspace(container);
-  }
-
-  private async refreshServerMaps(): Promise<void> {
-    try {
-      const res = await fetch(`${this.net.apiBase}/api/maps`, { credentials: 'include' });
-      if (res.ok) {
-        this.serverMaps = await res.json();
+    if (dropCoord && dropValid) {
+      if (this.project.pieces.length >= EDITOR_MAX_PIECES) {
+        showToast(t('editor.maxPieces'), 'error');
+        return;
       }
-    } catch {
-      // ignore offline
+      this.pushUndoSnapshot();
+      const piece = createDefaultEditorPiece(kind, {
+        position: { ...dropCoord },
+        rotationY: dropYaw,
+        width: dropWidth,
+        bankingDeg: dropBank,
+      });
+      this.project.pieces.push(piece);
+      this.project.updatedAt = Date.now();
+      this.engine.editorViewport.setSelection([piece.id], piece.id);
+      this.audio.playClick();
+      this.rebuildAndSync(true);
     }
   }
 
-  private renderAuthGate(container: HTMLElement): void {
-    this.engine.enterEditorScene(compileCustomMapProject(this.project), { showGrid: true });
-    this.engine.camCtrl.focusBuildingOn(0, 14, 35);
+  private cancelPaletteDrag(): void {
+    this.paletteDragKind = null;
+    this.paletteDragMoved = false;
+    this.lastDropCoord = null;
+    if (this.dragBadgeEl) this.dragBadgeEl.style.display = 'none';
+    this.engine.editorViewport.clearGhostPreview();
+  }
 
-    container.innerHTML = `
-      <div class="modal-overlay">
-        <div class="cartoon-panel modal-card" style="width:min(460px,94vw);text-align:center;">
-          <h2 style="margin:0 0 8px;font-family:var(--font-display);color:var(--accent-yellow);">
-            🔒 Map Editor Authorization
-          </h2>
-          <p style="font-size:13px;color:var(--text-muted);margin:0 0 14px;">
-            ${
-              this.configured
-                ? 'Enter the server Map Editor access code to create, edit, and publish custom tracks.'
-                : 'Map Editor access code is not configured on the server (set MAP_EDITOR_ACCESS_CODE in shared/.env).'
-            }
-          </p>
-          ${
-            this.configured
-              ? `<div style="display:grid;gap:10px;">
-                   <input class="field-input" id="ed-code-in" type="password" placeholder="Access Code" autocomplete="off" style="text-align:center;font-size:18px;"/>
-                   ${this.lockError ? `<div style="color:#f87171;font-size:12.5px;font-weight:800;">${this.lockError}</div>` : ''}
-                   <div style="display:flex;gap:8px;justify-content:center;">
-                     <button class="btn btn-green" id="ed-unlock-btn">🔓 Unlock Editor</button>
-                     <button class="btn btn-dark" id="ed-gate-exit">← Back</button>
-                   </div>
-                 </div>`
-              : `<button class="btn btn-dark" id="ed-gate-exit">← Back to Menu</button>`
-          }
+  private insertPieceSmart(kind: EditorPieceKind): void {
+    if (this.project.pieces.length >= EDITOR_MAX_PIECES) {
+      showToast(t('editor.maxPieces'), 'error');
+      return;
+    }
+    this.pushUndoSnapshot();
+    const sel = this.getPrimarySelectedPiece() ?? this.project.pieces[this.project.pieces.length - 1];
+    let pos: Vec3 = {
+      x: this.engine.camCtrl.buildTarget.x,
+      y: this.snapSettings.defaultElevationY,
+      z: this.engine.camCtrl.buildTarget.z,
+    };
+    let yaw = 0;
+    let width = EDITOR_PIECE_CATALOG[kind].defaultWidth;
+    let bankingDeg = 0;
+
+    if (sel) {
+      const exitConn = getPieceConnectors(sel).find((c) => c.role === 'exit') ?? getPieceConnectors(sel)[0];
+      if (exitConn) {
+        pos = { ...exitConn.position };
+        yaw = exitConn.yaw;
+        const snap = findBestMagneticSnap({
+          candidatePos: pos,
+          existingPieces: this.project.pieces,
+          maxDist: this.snapSettings.snapDistanceM,
+        });
+        if (snap.snapped) {
+          pos = snap.position;
+          yaw = snap.rotationY;
+          width = snap.width || width;
+          bankingDeg = snap.bankingDeg || 0;
+        }
+      }
+    }
+
+    const created = createDefaultEditorPiece(kind, {
+      position: pos,
+      rotationY: yaw,
+      width,
+      bankingDeg,
+    });
+    this.project.pieces.push(created);
+    this.project.updatedAt = Date.now();
+    this.engine.editorViewport.setSelection([created.id], created.id);
+    this.audio.playClick();
+    this.rebuildAndSync(true);
+  }
+
+  private getPrimarySelectedPiece(): EditorPieceInstance | null {
+    const id = this.engine.editorViewport.getPrimarySelectedId();
+    if (!id) return null;
+    return this.project.pieces.find((p) => p.id === id) ?? null;
+  }
+
+  private duplicateSelected(): void {
+    const ids = this.engine.editorViewport.getSelectedIds();
+    if (ids.length === 0) return;
+    if (this.project.pieces.length + ids.length > EDITOR_MAX_PIECES) {
+      showToast(t('editor.maxPieces'), 'error');
+      return;
+    }
+    this.pushUndoSnapshot();
+    const cloned = duplicatePiecesGroup(this.project.pieces, new Set(ids), { x: 18, y: 0, z: 18 });
+    this.project.pieces.push(...cloned);
+    this.project.updatedAt = Date.now();
+    const newIds = cloned.map((p) => p.id);
+    this.engine.editorViewport.setSelection(newIds, newIds[0] ?? null);
+    this.rebuildAndSync(true);
+  }
+
+  private deleteSelected(): void {
+    const ids = new Set(this.engine.editorViewport.getSelectedIds());
+    if (ids.size === 0) return;
+    this.pushUndoSnapshot();
+    this.project.pieces = this.project.pieces.filter((p) => !ids.has(p.id));
+    this.project.updatedAt = Date.now();
+    const fallback = this.project.pieces[this.project.pieces.length - 1]?.id ?? null;
+    this.engine.editorViewport.setSelection(fallback ? [fallback] : [], fallback);
+    this.rebuildAndSync(true);
+  }
+
+  private snapSelectedToNearest(): void {
+    const sel = this.getPrimarySelectedPiece();
+    if (!sel) return;
+    const snap = findBestMagneticSnap({
+      candidatePos: sel.position,
+      existingPieces: this.project.pieces,
+      excludeIds: new Set([sel.id]),
+      maxDist: Math.max(18, this.snapSettings.snapDistanceM * 2),
+    });
+    if (!snap.snapped) {
+      showToast('No compatible road socket within range', 'info');
+      return;
+    }
+    this.pushUndoSnapshot();
+    sel.position = { ...snap.position };
+    sel.rotationY = snap.rotationY;
+    sel.width = snap.width || sel.width;
+    sel.bankingDeg = snap.bankingDeg || sel.bankingDeg;
+    this.project.updatedAt = Date.now();
+    this.rebuildAndSync(true);
+  }
+
+  private launchTestDrive(): void {
+    const validation = validateCustomMapProject(this.project);
+    if (validation.status === 'invalid' || !validation.compiledTrack) {
+      showToast(validation.reason ?? t('editor.invalidMap'), 'error');
+      return;
+    }
+
+    let spawnOverride: { position: Vec3; yaw: number } | undefined;
+    const sel = this.getPrimarySelectedPiece();
+    if (this.spawnChoice === 'selected_piece' && sel) {
+      spawnOverride = { position: { ...sel.position }, yaw: sel.rotationY };
+    } else if (this.spawnChoice === 'selected_checkpoint') {
+      const cpPiece =
+        sel?.kind === 'checkpoint'
+          ? sel
+          : this.project.pieces.find((p) => p.kind === 'checkpoint');
+      if (cpPiece) {
+        spawnOverride = { position: { ...cpPiece.position }, yaw: cpPiece.rotationY };
+      }
+    }
+
+    const camSnap: EditorCameraSnapshot = this.engine.camCtrl.captureEditorSnapshot();
+    const selectedIds = this.engine.editorViewport.getSelectedIds();
+    const primaryId = this.engine.editorViewport.getPrimarySelectedId();
+    const uiParent = this.container?.parentElement ?? document.getElementById('ui-layer') ?? document.body;
+
+    this.unbindListeners();
+    this.container = null;
+
+    this.onTestDrive(validation.compiledTrack, spawnOverride, () => {
+      // Exact session restoration when returning from Test Drive
+      this.render(uiParent, true, camSnap, selectedIds, primaryId);
+    });
+  }
+
+  render(
+    parent: HTMLElement,
+    preserveCam = false,
+    restoreCam?: EditorCameraSnapshot,
+    restoreSelectionIds?: string[],
+    restorePrimaryId?: string | null
+  ): void {
+    this.unbindListeners();
+    parent.innerHTML = '';
+
+    const root = document.createElement('div');
+    root.className = 'rr-ed-root';
+    root.id = 'map-editor-root';
+    parent.appendChild(root);
+    this.container = root;
+
+    this.bindViewportCallbacks();
+    if (restoreSelectionIds) {
+      this.engine.editorViewport.setSelection(restoreSelectionIds, restorePrimaryId ?? null);
+    }
+
+    this.lastCompiledTrack = compileCustomMapProject(this.project);
+    this.engine.enterCustomMapEditor(this.project, this.lastCompiledTrack, preserveCam || Boolean(restoreCam));
+    if (restoreCam) {
+      this.engine.camCtrl.restoreEditorSnapshot(restoreCam);
+    }
+
+    window.addEventListener('keydown', this.boundKeyDown);
+    window.addEventListener('pointermove', this.boundPointerMove);
+    window.addEventListener('pointerup', this.boundPointerUp);
+
+    this.renderUIContents();
+  }
+
+  private renderUIContents(): void {
+    const root = this.container;
+    if (!root) return;
+
+    const validation = validateCustomMapProject(this.project);
+    const statusLabel =
+      validation.status === 'ready'
+        ? `✓ ${t('editor.readyToDrive')}`
+        : validation.status === 'warnings'
+          ? `⚠ ${validation.issues.length} Warning${validation.issues.length > 1 ? 's' : ''}`
+          : `✕ Invalid (${validation.issues.length})`;
+
+    const thicknessVal = clamp(
+      this.project.roadThickness ?? DEFAULT_ROAD_THICKNESS,
+      MIN_ROAD_THICKNESS,
+      MAX_ROAD_THICKNESS
+    );
+
+    const preset = this.engine.camCtrl.editorViewPreset;
+
+    root.innerHTML = `
+      <div class="rr-ed-bar">
+        <div class="rr-ed-group">
+          <button class="rr-ed-btn" id="ed-back">← ${escapeHtml(t('common.back'))}</button>
+          <input class="rr-ed-input" id="ed-map-name" value="${escapeHtml(this.project.name)}" style="width:155px;font-weight:700;" />
+          <select class="rr-ed-select" id="ed-theme">
+            ${(Object.keys(THEME_LABELS) as MapTheme[]).map((th) => `<option value="${th}" ${th === this.project.theme ? 'selected' : ''}>${escapeHtml(THEME_LABELS[th])}</option>`).join('')}
+          </select>
+          <select class="rr-ed-select" id="ed-diff">
+            ${(['Easy', 'Medium', 'Hard', 'Wild'] as const).map((d) => `<option value="${d}" ${d === this.project.difficulty ? 'selected' : ''}>${d.toUpperCase()}</option>`).join('')}
+          </select>
+          <label style="font-size:11px;display:flex;align-items:center;gap:4px;" title="Volumetric road deck thickness">
+            Slab <input type="range" id="ed-thickness" min="${MIN_ROAD_THICKNESS}" max="${MAX_ROAD_THICKNESS}" step="0.05" value="${thicknessVal}" style="width:62px;" />
+            <span id="ed-thickness-val">${thicknessVal.toFixed(2)}m</span>
+          </label>
         </div>
+
+        <div class="rr-ed-group">
+          <button class="rr-ed-btn ${this.snapSettings.roadSnapEnabled ? 'active' : ''}" id="ed-road-snap" title="Magnetic Road Connector Snap (Hold Alt to bypass)">🧲 Snap</button>
+          <input type="range" id="ed-snap-dist" min="2" max="14" step="0.5" value="${this.snapSettings.snapDistanceM}" style="width:52px;" title="Magnetic Snap Distance" />
+          <button class="rr-ed-btn ${this.snapSettings.gridSnapEnabled ? 'active' : ''}" id="ed-grid-snap" title="Grid XZ Snap">▦ Grid ${this.snapSettings.gridSizeM}m</button>
+          <select class="rr-ed-select" id="ed-angle-snap" title="Angle Snap">
+            <option value="0" ${this.snapSettings.angleSnapDeg === 0 ? 'selected' : ''}>Angle Free</option>
+            <option value="5" ${this.snapSettings.angleSnapDeg === 5 ? 'selected' : ''}>5°</option>
+            <option value="15" ${this.snapSettings.angleSnapDeg === 15 ? 'selected' : ''}>15°</option>
+            <option value="45" ${this.snapSettings.angleSnapDeg === 45 ? 'selected' : ''}>45°</option>
+          </select>
+          <select class="rr-ed-select" id="ed-conn-mode" title="Connected Piece Edit Mode">
+            <option value="selected_only" ${this.snapSettings.connectedMode === 'selected_only' ? 'selected' : ''}>Edit: Selected Only</option>
+            <option value="preserve_connected" ${this.snapSettings.connectedMode === 'preserve_connected' ? 'selected' : ''}>Edit: Preserve Connected</option>
+            <option value="move_section" ${this.snapSettings.connectedMode === 'move_section' ? 'selected' : ''}>Edit: Move Chain</option>
+          </select>
+        </div>
+
+        <div class="rr-ed-group">
+          <button class="rr-ed-btn" id="ed-undo" title="Undo (Ctrl+Z)" ${this.undoStack.length === 0 ? 'disabled' : ''}>↶ ${this.undoStack.length}</button>
+          <button class="rr-ed-btn" id="ed-redo" title="Redo (Ctrl+Y)" ${this.redoStack.length === 0 ? 'disabled' : ''}>↷ ${this.redoStack.length}</button>
+          <span class="rr-ed-status ${validation.status}" id="ed-val-pill">${escapeHtml(statusLabel)}</span>
+          <button class="rr-ed-btn" id="ed-save">💾 Save</button>
+          <button class="rr-ed-btn" id="ed-export">⬇ JSON</button>
+          <button class="rr-ed-btn" id="ed-import">⬆ Import</button>
+          <input type="file" id="ed-import-file" accept=".json" style="display:none;" />
+          <button class="rr-ed-btn primary" id="ed-publish">🌐 Publish</button>
+          <select class="rr-ed-select" id="ed-test-spawn" title="Test Drive Spawn">
+            <option value="start_grid" ${this.spawnChoice === 'start_grid' ? 'selected' : ''}>Spawn: Start</option>
+            <option value="selected_piece" ${this.spawnChoice === 'selected_piece' ? 'selected' : ''}>Spawn: Selected</option>
+            <option value="selected_checkpoint" ${this.spawnChoice === 'selected_checkpoint' ? 'selected' : ''}>Spawn: Checkpoint</option>
+          </select>
+          <button class="rr-ed-btn success" id="ed-test">▶ ${escapeHtml(t('editor.testDrive'))}</button>
+        </div>
+      </div>
+
+      <div class="rr-ed-mid">
+        <aside class="rr-ed-sidebar ${this.sidebarCollapsed ? 'collapsed' : ''}" id="ed-sidebar">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px;border-bottom:1px solid rgba(148,163,184,0.16);gap:6px;">
+            <button class="rr-ed-btn" id="ed-collapse-left" title="Toggle Library">${this.sidebarCollapsed ? '»' : '«'}</button>
+            ${
+              this.sidebarCollapsed
+                ? ''
+                : `<input class="rr-ed-input" id="ed-search" placeholder="Search track pieces..." value="${escapeHtml(this.searchQuery)}" style="flex:1;" />`
+            }
+          </div>
+          ${
+            this.sidebarCollapsed
+              ? ''
+              : `
+                <div class="rr-ed-cats" id="ed-cats">
+                  ${CATEGORY_ORDER.map(
+                    (c) => `
+                    <button class="rr-ed-cat-btn ${this.activeCategory === c.id ? 'active' : ''}" data-cat="${c.id}">
+                      ${c.icon} ${escapeHtml(c.fallbackLabel)}
+                    </button>`
+                  ).join('')}
+                </div>
+                <div class="rr-ed-palette" id="ed-palette"></div>
+              `
+          }
+        </aside>
+
+        <div style="flex:1;position:relative;pointer-events:none;">
+          <div class="rr-ed-camhud">
+            <span>🎥</span>
+            ${(['perspective', 'top', 'front', 'side', 'free'] as EditorViewPreset[]).map(
+              (p) =>
+                `<button class="rr-ed-btn ${preset === p ? 'active' : ''}" data-cam="${p}" style="padding:3px 7px;font-size:11px;">${p.toUpperCase()}</button>`
+            ).join('')}
+            <button class="rr-ed-btn" id="ed-focus" style="padding:3px 7px;font-size:11px;" title="Focus Selected (F)">🎯 F</button>
+            <button class="rr-ed-btn" id="ed-frame" style="padding:3px 7px;font-size:11px;" title="Frame Entire Track (Home)">⛶ Home</button>
+          </div>
+
+          <div class="rr-ed-viewcube" title="View Cube Presets · Right-Drag Orbit · Middle-Drag Pan · WASD+Shift Fly">
+            <button class="rr-ed-btn" data-cam="top" style="padding:2px 8px;font-size:10px;">TOP</button>
+            <div style="display:flex;gap:3px;">
+              <button class="rr-ed-btn" data-cam="side" style="padding:2px 6px;font-size:10px;">SIDE</button>
+              <button class="rr-ed-btn" data-cam="perspective" style="padding:2px 6px;font-size:10px;">ISO</button>
+              <button class="rr-ed-btn" data-cam="front" style="padding:2px 6px;font-size:10px;">FRONT</button>
+            </div>
+            <span style="font-size:10px;color:#94a3b8;">RMB Orbit · MMB Pan</span>
+          </div>
+
+          <div class="rr-ed-cursorpill" id="ed-cursor-pill">
+            Drag piece from left library into 3D viewport · Click road to select · Shift+Click multi-select
+          </div>
+        </div>
+
+        <aside class="rr-ed-right" id="ed-right-panel"></aside>
+      </div>
+
+      <div class="rr-ed-dragbadge" id="ed-drag-badge"></div>
+    `;
+
+    this.dragBadgeEl = root.querySelector('#ed-drag-badge');
+    this.cursorPillEl = root.querySelector('#ed-cursor-pill');
+
+    this.populatePaletteTiles();
+    this.renderRightInspectorOnly();
+    this.wireHeaderAndCameraEvents(root);
+  }
+
+  private populatePaletteTiles(): void {
+    const paletteEl = this.container?.querySelector('#ed-palette');
+    if (!paletteEl) return;
+
+    const q = this.searchQuery.trim().toLowerCase();
+    const entries = Object.values(EDITOR_PIECE_CATALOG).filter((entry) => {
+      if (q) {
+        return (
+          entry.name.toLowerCase().includes(q) ||
+          entry.kind.toLowerCase().includes(q) ||
+          entry.category.toLowerCase().includes(q)
+        );
+      }
+      return entry.category === this.activeCategory;
+    });
+
+    paletteEl.innerHTML = entries
+      .map((entry) => {
+        const thumbUrl = getRoadPieceThumbnail(entry.kind, this.project.theme);
+        return `
+          <div class="rr-ed-tile" data-piece-kind="${entry.kind}" title="${escapeHtml(entry.name)} — Drag into viewport or click to insert">
+            <img src="${thumbUrl}" alt="${escapeHtml(entry.name)}" draggable="false" />
+            <div class="rr-ed-tile-title">${escapeHtml(entry.name)}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    paletteEl.querySelectorAll<HTMLElement>('.rr-ed-tile').forEach((tile) => {
+      tile.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        const kind = tile.dataset.pieceKind as EditorPieceKind;
+        this.paletteDragKind = kind;
+        this.paletteDragStartX = e.clientX;
+        this.paletteDragStartY = e.clientY;
+        this.paletteDragMoved = false;
+        if (this.dragBadgeEl) {
+          this.dragBadgeEl.textContent = EDITOR_PIECE_CATALOG[kind]?.name ?? kind;
+        }
+      });
+    });
+  }
+
+  private renderRightInspectorOnly(): void {
+    const rightEl = this.container?.querySelector('#ed-right-panel');
+    if (!rightEl) return;
+
+    const selectedIds = this.engine.editorViewport.getSelectedIds();
+    const sel = this.getPrimarySelectedPiece();
+    const validation = validateCustomMapProject(this.project);
+    const catEntry = sel ? EDITOR_PIECE_CATALOG[sel.kind] : null;
+
+    rightEl.innerHTML = `
+      <div class="rr-ed-card">
+        <div class="rr-ed-row">
+          <strong>${selectedIds.length > 1 ? `Multi-Select (${selectedIds.length})` : sel ? escapeHtml(catEntry?.name ?? sel.kind) : 'No Piece Selected'}</strong>
+          <span style="font-size:11px;color:#94a3b8;">${this.project.pieces.length}/${EDITOR_MAX_PIECES}</span>
+        </div>
+        ${
+          sel
+            ? `
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:5px;">
+            <label style="font-size:11px;">X<input class="rr-ed-input" id="insp-x" type="number" step="0.5" value="${sel.position.x.toFixed(1)}" style="width:100%;" /></label>
+            <label style="font-size:11px;">Y (Elev)<input class="rr-ed-input" id="insp-y" type="number" step="0.5" value="${sel.position.y.toFixed(1)}" style="width:100%;" /></label>
+            <label style="font-size:11px;">Z<input class="rr-ed-input" id="insp-z" type="number" step="0.5" value="${sel.position.z.toFixed(1)}" style="width:100%;" /></label>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:5px;">
+            <label style="font-size:11px;">Yaw (°)<input class="rr-ed-input" id="insp-yaw" type="number" step="5" value="${Math.round((sel.rotationY * 180) / Math.PI)}" style="width:100%;" /></label>
+            <label style="font-size:11px;">Width (m)<input class="rr-ed-input" id="insp-w" type="number" step="0.5" min="6" max="26" value="${sel.width.toFixed(1)}" style="width:100%;" /></label>
+            <label style="font-size:11px;">Length (m)<input class="rr-ed-input" id="insp-len" type="number" step="1" min="4" max="180" value="${sel.length.toFixed(1)}" style="width:100%;" /></label>
+            <label style="font-size:11px;">Bank (°)<input class="rr-ed-input" id="insp-bank" type="number" step="2" min="-28" max="28" value="${sel.bankingDeg}" style="width:100%;" /></label>
+            <label style="font-size:11px;">ΔElev (m)<input class="rr-ed-input" id="insp-elevd" type="number" step="0.5" min="-36" max="36" value="${sel.elevationDelta}" style="width:100%;" /></label>
+            <label style="font-size:11px;">Radius (m)<input class="rr-ed-input" id="insp-rad" type="number" step="1" min="10" max="110" value="${sel.radius || 28}" style="width:100%;" /></label>
+          </div>
+          ${
+            sel.kind === 'sign_arrow'
+              ? `<label class="rr-ed-row">Sign Text <input class="rr-ed-input" id="insp-sign" value="${escapeHtml(sel.label ?? 'GO ->')}" style="width:140px;" /></label>`
+              : ''
+          }
+          <div class="rr-ed-group">
+            <button class="rr-ed-btn" id="insp-snap" style="flex:1;">🧲 Snap Nearest</button>
+            <button class="rr-ed-btn" id="insp-dup" style="flex:1;">⎘ Duplicate</button>
+            <button class="rr-ed-btn danger" id="insp-del">🗑️</button>
+          </div>
+        `
+            : `<div style="font-size:11px;color:#94a3b8;">Click a piece in the 3D viewport to inspect, drag 3D arrows/rings to reshape, or Shift+Click to multi-select.</div>`
+        }
+      </div>
+
+      <div class="rr-ed-card">
+        <div class="rr-ed-row">
+          <strong>Track Validation</strong>
+          <span style="font-size:11px;color:#94a3b8;">
+            ${validation.compiledTrack ? `${Math.round(validation.compiledTrack.routeLengthMeters ?? 0)}m · ${validation.compiledTrack.checkpoints.length} CP` : ''}
+          </span>
+        </div>
+        ${
+          validation.issues.length === 0
+            ? `<div style="font-size:11px;color:#86efac;">All checks passed: Start Gate, Finish Gate, and continuous drivable route verified.</div>`
+            : validation.issues
+                .map(
+                  (issue: RoadValidationIssue, idx: number) => `
+                <button class="rr-ed-issue ${issue.severity}" data-issue-idx="${idx}">
+                  ${issue.severity === 'error' ? '⛔' : '⚠️'} ${escapeHtml(issue.message)}
+                  ${issue.position ? '<span style="opacity:0.75;"> (Click to focus)</span>' : ''}
+                </button>`
+                )
+                .join('')
+        }
       </div>
     `;
 
-    container.querySelector('#ed-gate-exit')?.addEventListener('click', () => {
+    // Wire Inspector fields
+    if (sel) {
+      const bindNum = (selector: string, apply: (v: number) => void) => {
+        const el = rightEl.querySelector<HTMLInputElement>(selector);
+        el?.addEventListener('change', () => {
+          const val = Number(el.value);
+          if (!Number.isFinite(val)) return;
+          this.pushUndoSnapshot();
+          apply(val);
+          this.project.updatedAt = Date.now();
+          this.rebuildAndSync(true);
+        });
+      };
+
+      bindNum('#insp-x', (v) => (sel.position.x = v));
+      bindNum('#insp-y', (v) => (sel.position.y = clamp(v, -12, 160)));
+      bindNum('#insp-z', (v) => (sel.position.z = v));
+      bindNum('#insp-yaw', (v) => (sel.rotationY = (v * Math.PI) / 180));
+      bindNum('#insp-w', (v) => (sel.width = clamp(v, 6, 26)));
+      bindNum('#insp-len', (v) => (sel.length = clamp(v, 4, 180)));
+      bindNum('#insp-bank', (v) => (sel.bankingDeg = clamp(v, -28, 28)));
+      bindNum('#insp-elevd', (v) => (sel.elevationDelta = clamp(v, -36, 36)));
+      bindNum('#insp-rad', (v) => (sel.radius = clamp(v, 10, 110)));
+
+      rightEl.querySelector<HTMLInputElement>('#insp-sign')?.addEventListener('change', (ev) => {
+        this.pushUndoSnapshot();
+        sel.label = (ev.target as HTMLInputElement).value.slice(0, 24);
+        this.rebuildAndSync(true);
+      });
+      rightEl.querySelector('#insp-snap')?.addEventListener('click', () => this.snapSelectedToNearest());
+      rightEl.querySelector('#insp-dup')?.addEventListener('click', () => this.duplicateSelected());
+      rightEl.querySelector('#insp-del')?.addEventListener('click', () => this.deleteSelected());
+    }
+
+    rightEl.querySelectorAll<HTMLButtonElement>('[data-issue-idx]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.issueIdx);
+        const issue = validation.issues[idx];
+        if (!issue) return;
+        if (issue.pieceId) {
+          this.engine.editorViewport.setSelection([issue.pieceId], issue.pieceId);
+          this.engine.editorViewport.syncProjectVisuals(this.project);
+          this.renderRightInspectorOnly();
+        }
+        if (issue.position) {
+          this.engine.camCtrl.focusBuildingOn(issue.position.x, issue.position.y, issue.position.z);
+        }
+      });
+    });
+  }
+
+  private wireHeaderAndCameraEvents(root: HTMLElement): void {
+    root.querySelector('#ed-back')?.addEventListener('click', () => {
+      this.unbindListeners();
+      this.container = null;
       this.engine.clearEditorOverlay();
       this.onExit();
     });
 
-    const submitUnlock = async () => {
-      const code = (container.querySelector('#ed-code-in') as HTMLInputElement | null)?.value ?? '';
-      this.lockError = '';
-      try {
-        const res = await fetch(`${this.net.apiBase}/api/editor/unlock`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ code }),
-        });
-        const data = (await res.json()) as { ok?: boolean; error?: string };
-        if (res.ok && data.ok) {
-          this.unlocked = true;
-          showToast('Map Editor unlocked!', 'success');
-          await this.refreshServerMaps();
-          this.syncViewport();
-          this.renderWorkspace(container);
-        } else {
-          this.lockError = data.error ?? 'Access denied.';
-          this.renderAuthGate(container);
-        }
-      } catch {
-        this.lockError = 'Could not reach server.';
-        this.renderAuthGate(container);
-      }
-    };
-
-    container.querySelector('#ed-unlock-btn')?.addEventListener('click', submitUnlock);
-    container.querySelector('#ed-code-in')?.addEventListener('keydown', (e) => {
-      if ((e as KeyboardEvent).key === 'Enter') submitUnlock();
+    root.querySelector<HTMLInputElement>('#ed-map-name')?.addEventListener('change', (e) => {
+      this.project.name = (e.target as HTMLInputElement).value.trim().slice(0, 36) || 'Custom Track';
+      this.project.updatedAt = Date.now();
     });
-  }
 
-  private addPiece(kind: EditorPieceKind, container: HTMLElement): void {
-    this.pushUndoSnapshot();
-    const sel = this.project.pieces.find((p) => p.id === this.selectedPieceId);
-    const seedPos = sel
-      ? getPieceEndpoints(sel).exit.position
-      : this.project.pieces.length > 0
-      ? getPieceEndpoints(this.project.pieces[this.project.pieces.length - 1]).exit.position
-      : { x: 0, y: 14, z: 0 };
-
-    const piece = createDefaultEditorPiece(kind, { position: { ...seedPos } });
-    if (this.snapEnabled && this.project.pieces.length > 0) {
-      const snap = findBestEndpointSnap(seedPos, this.project.pieces, undefined, 24);
-      if (snap.snapped) {
-        piece.position = snap.position;
-        piece.rotationY = snap.rotationY;
-        piece.width = snap.width;
-      }
-    }
-    this.project.pieces.push(piece);
-    this.selectedPieceId = piece.id;
-    this.syncViewport();
-    this.renderWorkspace(container);
-  }
-
-  private renderWorkspace(container: HTMLElement): void {
-    const sel = this.project.pieces.find((p) => p.id === this.selectedPieceId) ?? null;
-    const validation = validateCustomMapProject(this.project);
-    const q = this.searchQuery.trim().toLowerCase();
-    const catalogEntries = Object.values(EDITOR_PIECE_CATALOG)
-      .filter((e) => this.activeCategory === 'all' || e.category === this.activeCategory)
-      .filter((e) => !q || e.name.toLowerCase().includes(q) || e.kind.includes(q));
-
-    container.innerHTML = `
-      <div class="hud-layer" style="pointer-events:none;">
-        <!-- TOP TOOLBAR -->
-        <div class="cartoon-panel interactive" style="position:absolute;top:10px;left:10px;right:10px;padding:8px 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;z-index:120;">
-          <input class="field-input" id="me-name" value="${this.project.name}" maxlength="32" style="width:185px;padding:5px 8px;font-weight:800;"/>
-          <select class="field-select" id="me-theme" style="width:145px;padding:5px 8px;">
-            ${(['sky_islands', 'cartoon_city', 'candy_chaos', 'pirate_island', 'frozen_madness', 'lava_factory', 'neon_city', 'toy_room', 'space_station'] as MapTheme[])
-              .map((th) => `<option value="${th}" ${this.project.theme === th ? 'selected' : ''}>${th.replace(/_/g, ' ')}</option>`)
-              .join('')}
-          </select>
-          <button class="btn btn-dark btn-xs" id="me-new">📄 New</button>
-          <button class="btn btn-dark btn-xs" id="me-mymaps">📁 My Maps (${this.serverMaps.length})</button>
-          <button class="btn btn-dark btn-xs" id="me-undo" ${this.undoStack.length === 0 ? 'disabled' : ''}>↩ Undo</button>
-          <button class="btn btn-dark btn-xs" id="me-redo" ${this.redoStack.length === 0 ? 'disabled' : ''}>↪ Redo</button>
-          <button class="btn ${this.snapEnabled ? 'btn-cyan' : 'btn-dark'} btn-xs" id="me-snap">🧲 Snap ${this.snapEnabled ? 'ON' : 'OFF'}</button>
-          <button class="btn ${this.gridEnabled ? 'btn-cyan' : 'btn-dark'} btn-xs" id="me-grid">⊞ Grid ${this.gridEnabled ? 'ON' : 'OFF'}</button>
-          <button class="btn btn-dark btn-xs" id="me-export">⬇ JSON</button>
-          <button class="btn btn-dark btn-xs" id="me-import">⬆ Import</button>
-          <input type="file" id="me-import-file" accept=".json,application/json" style="display:none;"/>
-          <div style="margin-left:auto;display:flex;gap:6px;align-items:center;">
-            <span class="badge-chip" style="background:${validation.valid ? '#14532d' : '#7f1d1d'};color:#fff;">
-              ${validation.valid ? `✓ Ready (${validation.compiledTrack?.routeLengthMeters ?? 0}m)` : `⚠ ${validation.reason}`}
-            </span>
-            <button class="btn btn-primary btn-sm" id="me-test">🚗 Test Drive</button>
-            <button class="btn btn-green btn-sm" id="me-save">💾 Save</button>
-            <button class="btn btn-red btn-sm" id="me-exit">← Exit</button>
-          </div>
-        </div>
-
-        <!-- LEFT PIECE LIBRARY -->
-        <div class="cartoon-panel interactive" style="position:absolute;top:66px;left:10px;bottom:10px;width:236px;padding:10px;display:flex;flex-direction:column;gap:8px;overflow:hidden;z-index:110;">
-          <input class="field-input" id="me-search" value="${this.searchQuery}" placeholder="Search pieces..." style="padding:5px 8px;font-size:12px;"/>
-          <div style="display:flex;gap:4px;flex-wrap:wrap;">
-            ${PIECE_CATEGORIES.map(
-              (c) => `<button class="btn btn-xs ${this.activeCategory === c.key ? 'btn-cyan' : 'btn-dark'} me-cat" data-cat="${c.key}">${c.label}</button>`
-            ).join('')}
-          </div>
-          <div style="overflow-y:auto;display:grid;grid-template-columns:1fr 1fr;gap:5px;padding-right:2px;">
-            ${catalogEntries
-              .map(
-                (e) => `
-              <button class="btn btn-dark btn-xs me-add-piece" data-kind="${e.kind}" style="display:flex;flex-direction:column;align-items:center;gap:2px;padding:7px 4px;text-align:center;line-height:1.15;">
-                <span style="font-size:16px;">${e.icon}</span>
-                <span style="font-size:10.5px;">${e.name}</span>
-              </button>
-            `
-              )
-              .join('')}
-          </div>
-        </div>
-
-        <!-- RIGHT PROPERTIES & TRACK HIERARCHY -->
-        <div class="cartoon-panel interactive" style="position:absolute;top:66px;right:10px;bottom:10px;width:258px;padding:10px;display:flex;flex-direction:column;gap:8px;overflow-y:auto;z-index:110;">
-          <div style="display:flex;justify-content:space-between;align-items:center;">
-            <b style="color:var(--accent-yellow);font-size:13px;">Pieces (${this.project.pieces.length})</b>
-            <label style="font-size:11px;display:flex;align-items:center;gap:4px;">
-              <input type="checkbox" id="me-adv" ${this.project.advancedSplineMode ? 'checked' : ''}/> Spline Mode
-            </label>
-          </div>
-          <div style="max-height:150px;overflow-y:auto;display:grid;gap:3px;">
-            ${this.project.pieces
-              .map(
-                (p, idx) => `
-              <button class="btn btn-xs ${p.id === this.selectedPieceId ? 'btn-cyan' : 'btn-dark'} me-sel-piece" data-id="${p.id}" style="justify-content:space-between;display:flex;padding:4px 8px;">
-                <span>#${idx + 1} ${EDITOR_PIECE_CATALOG[p.kind]?.name ?? p.kind}</span>
-                <span style="opacity:0.7;">${p.width}m</span>
-              </button>
-            `
-              )
-              .join('')}
-          </div>
-
-          ${
-            sel
-              ? `<div style="border-top:1px solid rgba(148,163,184,0.25);padding-top:8px;display:grid;gap:6px;font-size:12px;">
-                  <b style="color:var(--accent-cyan);">Selected: ${EDITOR_PIECE_CATALOG[sel.kind]?.name ?? sel.kind}</b>
-                  <label>Length (<span id="me-len-v">${sel.length}</span>m)
-                    <input type="range" id="me-len" min="8" max="120" step="2" value="${sel.length}"/>
-                  </label>
-                  <label>Width (<span id="me-wid-v">${sel.width}</span>m)
-                    <input type="range" id="me-wid" min="6" max="26" step="1" value="${sel.width}"/>
-                  </label>
-                  <label>Elevation Δ (<span id="me-el-v">${sel.elevationDelta}</span>m)
-                    <input type="range" id="me-el" min="-16" max="18" step="0.5" value="${sel.elevationDelta}"/>
-                  </label>
-                  <label>Banking (<span id="me-bnk-v">${sel.bankingDeg}</span>°)
-                    <input type="range" id="me-bnk" min="-18" max="18" step="1" value="${sel.bankingDeg}"/>
-                  </label>
-                  <label>Yaw (<span id="me-rot-v">${Math.round((sel.rotationY * 180) / Math.PI)}</span>°)
-                    <input type="range" id="me-rot" min="-180" max="180" step="5" value="${Math.round((sel.rotationY * 180) / Math.PI)}"/>
-                  </label>
-                  <label style="display:flex;align-items:center;gap:6px;">
-                    <input type="checkbox" id="me-rails" ${sel.guardRails ? 'checked' : ''}/> Guardrails
-                  </label>
-                  <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                    <button class="btn btn-cyan btn-xs" id="me-snap-sel">🧲 Snap to Prev</button>
-                    <button class="btn btn-dark btn-xs" id="me-dup-sel">⧉ Duplicate</button>
-                    <button class="btn btn-red btn-xs" id="me-del-sel">🗑 Delete</button>
-                  </div>
-                </div>`
-              : ''
-          }
-          ${
-            validation.warnings.length > 0
-              ? `<div style="font-size:11px;color:#fbbf24;background:rgba(120,53,15,0.35);padding:6px;border-radius:8px;">
-                  ${validation.warnings.join('<br/>')}
-                </div>`
-              : ''
-          }
-        </div>
-
-        ${
-          this.myMapsOpen
-            ? `<div class="modal-overlay" style="pointer-events:auto;z-index:200;">
-                 <div class="cartoon-panel modal-card" style="width:min(540px,94vw);max-height:80vh;overflow-y:auto;">
-                   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
-                     <h3 style="margin:0;color:var(--accent-yellow);">Saved Server Maps (${this.serverMaps.length})</h3>
-                     <button class="btn btn-dark btn-sm" id="me-mm-close">✕</button>
-                   </div>
-                   <div style="display:grid;gap:8px;">
-                     ${
-                       this.serverMaps.length === 0
-                         ? '<div style="color:var(--text-muted);font-size:13px;">No custom maps saved yet.</div>'
-                         : this.serverMaps
-                             .map(
-                               (m) => `
-                           <div class="player-row" style="justify-content:space-between;">
-                             <div>
-                               <b>${m.name}</b> <span class="badge-chip">v${m.version ?? 1}</span>
-                               <div style="font-size:11px;color:var(--text-muted);">${m.theme} • by ${m.author}</div>
-                             </div>
-                             <div style="display:flex;gap:6px;">
-                               <button class="btn btn-cyan btn-xs me-mm-load" data-id="${m.id}">Load</button>
-                               <button class="btn btn-red btn-xs me-mm-del" data-id="${m.id}">🗑</button>
-                             </div>
-                           </div>
-                         `
-                             )
-                             .join('')
-                     }
-                   </div>
-                 </div>
-               </div>`
-            : ''
-        }
-      </div>
-    `;
-
-    this.wireWorkspaceEvents(container);
-  }
-
-  private wireWorkspaceEvents(container: HTMLElement): void {
-    container.querySelector('#me-name')?.addEventListener('input', (e) => {
-      this.project.name = (e.target as HTMLInputElement).value;
-    });
-    container.querySelector('#me-theme')?.addEventListener('change', (e) => {
-      this.pushUndoSnapshot();
+    root.querySelector<HTMLSelectElement>('#ed-theme')?.addEventListener('change', (e) => {
       this.project.theme = (e.target as HTMLSelectElement).value as MapTheme;
-      this.syncViewport();
-    });
-    container.querySelector('#me-search')?.addEventListener('input', (e) => {
-      this.searchQuery = (e.target as HTMLInputElement).value;
-      this.renderWorkspace(container);
-      const inp = container.querySelector('#me-search') as HTMLInputElement | null;
-      if (inp) {
-        inp.focus();
-        inp.setSelectionRange(inp.value.length, inp.value.length);
-      }
-    });
-    container.querySelectorAll('.me-cat').forEach((btn) =>
-      btn.addEventListener('click', () => {
-        this.activeCategory = (btn as HTMLElement).dataset.cat as EditorPieceCategory | 'all';
-        this.renderWorkspace(container);
-      })
-    );
-    container.querySelectorAll('.me-add-piece').forEach((btn) =>
-      btn.addEventListener('click', () => {
-        this.audio.playClick();
-        this.addPiece((btn as HTMLElement).dataset.kind as EditorPieceKind, container);
-      })
-    );
-    container.querySelectorAll('.me-sel-piece').forEach((btn) =>
-      btn.addEventListener('click', () => {
-        this.selectedPieceId = (btn as HTMLElement).dataset.id!;
-        this.syncViewport();
-        this.renderWorkspace(container);
-      })
-    );
-
-    container.querySelector('#me-new')?.addEventListener('click', () => {
-      this.pushUndoSnapshot();
-      this.project = createEmptyMapProject();
-      this.selectedPieceId = this.project.pieces[0]?.id ?? null;
-      this.syncViewport();
-      this.renderWorkspace(container);
-    });
-    container.querySelector('#me-undo')?.addEventListener('click', () => {
-      const prev = this.undoStack.pop();
-      if (!prev) return;
-      this.redoStack.push(JSON.stringify(this.project));
-      this.project = JSON.parse(prev);
-      this.syncViewport();
-      this.renderWorkspace(container);
-    });
-    container.querySelector('#me-redo')?.addEventListener('click', () => {
-      const next = this.redoStack.pop();
-      if (!next) return;
-      this.undoStack.push(JSON.stringify(this.project));
-      this.project = JSON.parse(next);
-      this.syncViewport();
-      this.renderWorkspace(container);
-    });
-    container.querySelector('#me-snap')?.addEventListener('click', () => {
-      this.snapEnabled = !this.snapEnabled;
-      this.renderWorkspace(container);
-    });
-    container.querySelector('#me-grid')?.addEventListener('click', () => {
-      this.gridEnabled = !this.gridEnabled;
-      this.syncViewport();
-      this.renderWorkspace(container);
+      this.project.updatedAt = Date.now();
+      this.rebuildAndSync(true);
     });
 
-    container.querySelector('#me-export')?.addEventListener('click', () => {
-      const blob = new Blob([JSON.stringify(this.project, null, 2)], { type: 'application/json' });
+    root.querySelector<HTMLSelectElement>('#ed-diff')?.addEventListener('change', (e) => {
+      this.project.difficulty = (e.target as HTMLSelectElement).value as 'Easy' | 'Medium' | 'Hard' | 'Wild';
+      this.project.updatedAt = Date.now();
+    });
+
+    const thickInput = root.querySelector<HTMLInputElement>('#ed-thickness');
+    thickInput?.addEventListener('input', () => {
+      const val = Number(thickInput.value);
+      this.project.roadThickness = clamp(val, MIN_ROAD_THICKNESS, MAX_ROAD_THICKNESS);
+      const label = root.querySelector('#ed-thickness-val');
+      if (label) label.textContent = `${this.project.roadThickness.toFixed(2)}m`;
+    });
+    thickInput?.addEventListener('change', () => this.rebuildAndSync(true));
+
+    root.querySelector('#ed-road-snap')?.addEventListener('click', () => {
+      this.snapSettings.roadSnapEnabled = !this.snapSettings.roadSnapEnabled;
+      this.renderUIContents();
+    });
+    root.querySelector<HTMLInputElement>('#ed-snap-dist')?.addEventListener('change', (e) => {
+      this.snapSettings.snapDistanceM = clamp(Number((e.target as HTMLInputElement).value), 2, 14);
+    });
+    root.querySelector('#ed-grid-snap')?.addEventListener('click', () => {
+      this.snapSettings.gridSnapEnabled = !this.snapSettings.gridSnapEnabled;
+      this.renderUIContents();
+    });
+    root.querySelector<HTMLSelectElement>('#ed-angle-snap')?.addEventListener('change', (e) => {
+      this.snapSettings.angleSnapDeg = Number((e.target as HTMLSelectElement).value) as 0 | 5 | 15 | 45;
+    });
+    root.querySelector<HTMLSelectElement>('#ed-conn-mode')?.addEventListener('change', (e) => {
+      this.snapSettings.connectedMode = (e.target as HTMLSelectElement).value as ConnectedEditMode;
+    });
+
+    root.querySelector('#ed-undo')?.addEventListener('click', () => this.undo());
+    root.querySelector('#ed-redo')?.addEventListener('click', () => this.redo());
+    root.querySelector('#ed-save')?.addEventListener('click', () => {
+      const existing = loadSavedCustomMaps().filter((p) => p.id !== this.project.id);
+      existing.unshift(structuredClone(this.project));
+      saveCustomMapProjects(existing);
+      showToast('Custom map saved locally!', 'success');
+    });
+
+    root.querySelector('#ed-export')?.addEventListener('click', () => {
+      const json = JSON.stringify(this.project, null, 2);
+      const blob = new Blob([json], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${this.project.id}.minirun.json`;
+      a.download = `${this.project.name.replace(/[^a-z0-9_-]+/gi, '_').toLowerCase()}.json`;
       a.click();
       URL.revokeObjectURL(url);
     });
-    container.querySelector('#me-import')?.addEventListener('click', () => {
-      (container.querySelector('#me-import-file') as HTMLInputElement).click();
-    });
-    container.querySelector('#me-import-file')?.addEventListener('change', async (e) => {
-      const file = (e.target as HTMLInputElement).files?.[0];
+
+    const importFileInput = root.querySelector<HTMLInputElement>('#ed-import-file');
+    root.querySelector('#ed-import')?.addEventListener('click', () => importFileInput?.click());
+    importFileInput?.addEventListener('change', async () => {
+      const file = importFileInput.files?.[0];
       if (!file) return;
+      if (file.size > EDITOR_MAX_JSON_BYTES) {
+        showToast('JSON exceeds max size (256 KB)', 'error');
+        return;
+      }
       try {
-        const txt = await file.text();
-        const parsed = JSON.parse(txt) as CustomMapProject;
-        if (!Array.isArray(parsed.pieces)) throw new Error('Invalid JSON');
+        const parsed = migrateCustomMapProject(JSON.parse(await file.text()) as CustomMapProject);
         this.pushUndoSnapshot();
         this.project = parsed;
-        this.selectedPieceId = parsed.pieces[0]?.id ?? null;
-        this.syncViewport();
-        this.renderWorkspace(container);
+        this.engine.editorViewport.setSelection(
+          parsed.pieces[0] ? [parsed.pieces[0].id] : [],
+          parsed.pieces[0]?.id ?? null
+        );
+        this.rebuildAndSync(false);
         showToast('Imported custom map JSON!', 'success');
       } catch {
-        showToast('Invalid map JSON file.', 'error');
+        showToast('Invalid custom map JSON', 'error');
       }
     });
 
-    container.querySelector('#me-mymaps')?.addEventListener('click', async () => {
-      await this.refreshServerMaps();
-      this.myMapsOpen = true;
-      this.renderWorkspace(container);
-    });
-    container.querySelector('#me-mm-close')?.addEventListener('click', () => {
-      this.myMapsOpen = false;
-      this.renderWorkspace(container);
-    });
-    container.querySelectorAll('.me-mm-load').forEach((btn) =>
-      btn.addEventListener('click', () => {
-        const m = this.serverMaps.find((x) => x.id === (btn as HTMLElement).dataset.id);
-        if (m?.project) {
-          this.pushUndoSnapshot();
-          this.project = JSON.parse(JSON.stringify(m.project));
-          this.selectedPieceId = this.project.pieces[0]?.id ?? null;
-          this.myMapsOpen = false;
-          this.syncViewport();
-          this.renderWorkspace(container);
-          showToast(`Loaded "${m.name}"`, 'success');
-        } else {
-          showToast('Map has no editable project data.', 'error');
-        }
-      })
-    );
-    container.querySelectorAll('.me-mm-del').forEach((btn) =>
-      btn.addEventListener('click', async () => {
-        const id = (btn as HTMLElement).dataset.id!;
-        const res = await fetch(`${this.net.apiBase}/api/maps/${encodeURIComponent(id)}`, {
-          method: 'DELETE',
-          credentials: 'include',
-        });
-        if (res.ok) {
-          showToast('Deleted map.', 'info');
-          await this.refreshServerMaps();
-          this.renderWorkspace(container);
-        } else {
-          showToast('Could not delete map.', 'error');
-        }
-      })
-    );
-
-    const bindPieceNum = (selId: string, valId: string, apply: (p: EditorPieceInstance, v: number) => void) => {
-      container.querySelector(selId)?.addEventListener('input', (e) => {
-        const v = Number((e.target as HTMLInputElement).value);
-        const p = this.project.pieces.find((x) => x.id === this.selectedPieceId);
-        if (!p) return;
-        apply(p, v);
-        const lbl = container.querySelector(valId);
-        if (lbl) lbl.textContent = String(v);
-        this.syncViewport();
-      });
-    };
-    bindPieceNum('#me-len', '#me-len-v', (p, v) => (p.length = v));
-    bindPieceNum('#me-wid', '#me-wid-v', (p, v) => (p.width = v));
-    bindPieceNum('#me-el', '#me-el-v', (p, v) => (p.elevationDelta = v));
-    bindPieceNum('#me-bnk', '#me-bnk-v', (p, v) => (p.bankingDeg = v));
-    bindPieceNum('#me-rot', '#me-rot-v', (p, v) => (p.rotationY = (v * Math.PI) / 180));
-
-    container.querySelector('#me-rails')?.addEventListener('change', (e) => {
-      const p = this.project.pieces.find((x) => x.id === this.selectedPieceId);
-      if (p) {
-        p.guardRails = (e.target as HTMLInputElement).checked;
-        this.syncViewport();
-      }
-    });
-
-    container.querySelector('#me-snap-sel')?.addEventListener('click', () => {
-      const idx = this.project.pieces.findIndex((x) => x.id === this.selectedPieceId);
-      if (idx <= 0) return;
-      this.pushUndoSnapshot();
-      const prevEnd = getPieceEndpoints(this.project.pieces[idx - 1]).exit;
-      const cur = this.project.pieces[idx];
-      cur.position = { ...prevEnd.position };
-      cur.rotationY = prevEnd.yaw;
-      cur.width = prevEnd.width;
-      this.syncViewport();
-      this.renderWorkspace(container);
-    });
-
-    container.querySelector('#me-dup-sel')?.addEventListener('click', () => {
-      const sel = this.project.pieces.find((x) => x.id === this.selectedPieceId);
-      if (!sel) return;
-      this.addPiece(sel.kind, container);
-    });
-
-    container.querySelector('#me-del-sel')?.addEventListener('click', () => {
-      if (this.project.pieces.length <= 1) return;
-      this.pushUndoSnapshot();
-      this.project.pieces = this.project.pieces.filter((x) => x.id !== this.selectedPieceId);
-      this.selectedPieceId = this.project.pieces[0]?.id ?? null;
-      this.syncViewport();
-      this.renderWorkspace(container);
-    });
-
-    container.querySelector('#me-adv')?.addEventListener('change', (e) => {
-      this.project.advancedSplineMode = (e.target as HTMLInputElement).checked;
-      if (this.project.advancedSplineMode && (!this.project.advancedSplinePoints || this.project.advancedSplinePoints.length < 3)) {
-        const compiled = compileCustomMapProject({ ...this.project, advancedSplineMode: false });
-        this.project.advancedSplinePoints = compiled.ribbons?.[0]?.points ?? [];
-      }
-      this.syncViewport();
-      this.renderWorkspace(container);
-    });
-
-    container.querySelector('#me-test')?.addEventListener('click', () => {
-      const chk = validateCustomMapProject(this.project);
-      if (!chk.valid || !chk.compiledTrack) {
-        showToast(chk.reason ?? 'Fix map validation issues before test driving.', 'error');
-        return;
-      }
-      this.engine.clearEditorOverlay();
-      this.onTestTrack(chk.compiledTrack);
-    });
-
-    container.querySelector('#me-save')?.addEventListener('click', async () => {
-      const chk = validateCustomMapProject(this.project);
-      if (!chk.valid || !chk.compiledTrack) {
-        showToast(chk.reason ?? 'Cannot save invalid map.', 'error');
+    root.querySelector('#ed-publish')?.addEventListener('click', async () => {
+      const check = validateCustomMapProject(this.project);
+      if (check.status === 'invalid' || !check.compiledTrack) {
+        showToast(check.reason ?? t('editor.invalidMap'), 'error');
         return;
       }
       try {
-        this.project.updatedAt = Date.now();
-        const res = await fetch(`${this.net.apiBase}/api/maps`, {
+        const resp = await fetch(`${this.net.apiBase}/api/maps`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          body: JSON.stringify({ project: this.project, track: chk.compiledTrack }),
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ track: check.compiledTrack, project: this.project }),
         });
-        const data = (await res.json()) as { ok?: boolean; version?: number; error?: string };
-        if (res.ok && data.ok) {
-          showToast(`Saved "${this.project.name}" (v${data.version ?? 1})!`, 'success');
-          await this.refreshServerMaps();
+        const data = (await resp.json()) as { ok?: boolean; error?: string };
+        if (resp.ok && data.ok !== false) {
+          showToast('Published to Community Maps!', 'success');
         } else {
-          showToast(data.error ?? 'Save failed.', 'error');
+          showToast(data.error ?? 'Publish failed (sign in or check server limits)', 'error');
         }
       } catch {
-        showToast('Network error saving custom map.', 'error');
+        showToast('Publish failed', 'error');
       }
     });
 
-    container.querySelector('#me-exit')?.addEventListener('click', () => {
-      this.engine.clearEditorOverlay();
-      this.onExit();
+    root.querySelector<HTMLSelectElement>('#ed-test-spawn')?.addEventListener('change', (e) => {
+      this.spawnChoice = (e.target as HTMLSelectElement).value as TestDriveSpawnChoice;
     });
+    root.querySelector('#ed-test')?.addEventListener('click', () => this.launchTestDrive());
+
+    // Sidebar collapse, search & category switching
+    root.querySelector('#ed-collapse-left')?.addEventListener('click', () => {
+      this.sidebarCollapsed = !this.sidebarCollapsed;
+      this.renderUIContents();
+    });
+    root.querySelector<HTMLInputElement>('#ed-search')?.addEventListener('input', (e) => {
+      this.searchQuery = (e.target as HTMLInputElement).value;
+      this.populatePaletteTiles();
+    });
+    root.querySelectorAll<HTMLButtonElement>('[data-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.activeCategory = btn.dataset.cat as EditorPieceCategory;
+        this.searchQuery = '';
+        this.renderUIContents();
+      });
+    });
+
+    // Camera preset buttons + View Cube + Focus/Frame
+    root.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.engine.camCtrl.setEditorViewPreset(btn.dataset.cam as EditorViewPreset);
+        this.renderUIContents();
+      });
+    });
+    root.querySelector('#ed-focus')?.addEventListener('click', () =>
+      this.engine.editorViewport.focusSelection(this.project, this.engine.camCtrl)
+    );
+    root.querySelector('#ed-frame')?.addEventListener('click', () =>
+      this.engine.editorViewport.frameAll(this.project, this.engine.camCtrl)
+    );
   }
 }

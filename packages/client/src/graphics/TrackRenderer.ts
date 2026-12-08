@@ -4,11 +4,39 @@ import {
   TrackDefinition,
   TrackSample,
   TrackSegment,
+  clampRoadThickness,
   generateJunctionMeshData,
   segmentLength3D,
   segmentYaw,
 } from '@rouzrun/shared';
 import { getCheckerTexture, getChevronTexture, getCurbTexture, getRoadTexture } from './Textures.js';
+
+function resolveThemeStructurePalette(theme: string): {
+  side: string;
+  bottom: string;
+  trim: string;
+} {
+  switch (theme) {
+    case 'candy_chaos':
+      return { side: '#f472b6', bottom: '#db2777', trim: '#fbcfe8' };
+    case 'pirate_island':
+      return { side: '#b45309', bottom: '#78350f', trim: '#f59e0b' };
+    case 'frozen_madness':
+      return { side: '#93c5fd', bottom: '#60a5fa', trim: '#e0f2fe' };
+    case 'lava_factory':
+      return { side: '#475569', bottom: '#1e293b', trim: '#f97316' };
+    case 'neon_city':
+      return { side: '#1e293b', bottom: '#0f172a', trim: '#22d3ee' };
+    case 'toy_room':
+      return { side: '#f59e0b', bottom: '#b45309', trim: '#fde047' };
+    case 'space_station':
+      return { side: '#334155', bottom: '#0f172a', trim: '#818cf8' };
+    case 'cartoon_city':
+      return { side: '#94a3b8', bottom: '#64748b', trim: '#e2e8f0' };
+    default:
+      return { side: '#64748b', bottom: '#475569', trim: '#5eead4' };
+  }
+}
 
 export interface AnimatedTrackProp {
   mesh: THREE.Object3D;
@@ -38,8 +66,10 @@ export class TrackRenderer {
   private powerUpMeshes = new Map<string, THREE.Object3D>();
   private finishBannerMat?: THREE.MeshStandardMaterial;
 
-  buildTrack(track: TrackDefinition): void {
+  buildTrack(track: TrackDefinition, options?: { showPowerUps?: boolean }): void {
     this.clear();
+    const defaultThickness = clampRoadThickness(track.roadThickness);
+    const palette = resolveThemeStructurePalette(track.theme);
 
     // Suspended-in-air / bottomless void atmosphere: sparse distant wisps or orbital particles (NO ground collider or flat floor!)
     if (track.theme === 'space_station') {
@@ -64,7 +94,14 @@ export class TrackRenderer {
         byRibbon.get(s.ribbonId)!.push(s);
       }
       for (const ribbonSamples of byRibbon.values()) {
-        this.buildSmoothRibbonMesh(ribbonSamples, track.theme, roadTex, curbTex);
+        this.buildSmoothRibbonMesh(
+          ribbonSamples,
+          track.theme,
+          roadTex,
+          curbTex,
+          defaultThickness,
+          palette
+        );
         if (!ribbonSamples[0]?.isAlternate) {
           this.buildCornerChevronSigns(ribbonSamples);
         }
@@ -75,7 +112,7 @@ export class TrackRenderer {
       }
     }
 
-    // Unified smooth junctions & roundabouts
+    // Unified smooth volumetric junctions & roundabouts (top, sides, underside, open-arm curbs)
     if (track.junctions && track.junctions.length > 0) {
       const jMat = new THREE.MeshStandardMaterial({
         map: roadTex.clone(),
@@ -86,22 +123,56 @@ export class TrackRenderer {
         polygonOffsetUnits: -1,
       });
       (jMat.map as THREE.CanvasTexture).needsUpdate = true;
-      const curbEdgeMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.55 });
-      const centerRingMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.45 });
+      const jSideMat = new THREE.MeshStandardMaterial({
+        color: palette.side,
+        roughness: 0.68,
+        metalness: 0.06,
+      });
+      const jBotMat = new THREE.MeshStandardMaterial({
+        color: palette.bottom,
+        roughness: 0.75,
+        metalness: 0.05,
+      });
+      const curbTexJ = curbTex.clone();
+      curbTexJ.needsUpdate = true;
+      const curbEdgeMat = new THREE.MeshStandardMaterial({
+        map: curbTexJ,
+        color: '#f8fafc',
+        roughness: 0.55,
+      });
+      const centerRingMat = new THREE.MeshStandardMaterial({ color: palette.trim, roughness: 0.45 });
 
       for (const j of track.junctions) {
-        const data = generateJunctionMeshData(j);
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
-        geo.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
-        geo.setAttribute('uv', new THREE.Float32BufferAttribute(data.uvs, 2));
-        geo.setIndex(data.indices);
-        const mesh = new THREE.Mesh(geo, jMat);
-        mesh.position.y = 0.015;
-        mesh.receiveShadow = true;
-        this.group.add(mesh);
+        const data = generateJunctionMeshData({
+          ...j,
+          roadThickness: j.roadThickness ?? defaultThickness,
+        });
 
-        // Smooth curb rails along outer boundary segments between road arms
+        const buildSubMesh = (
+          sub: { positions: number[]; normals: number[]; uvs: number[]; indices: number[] },
+          mat: THREE.Material,
+          yOff: number,
+          cast: boolean,
+          receive: boolean
+        ) => {
+          if (sub.positions.length === 0 || sub.indices.length === 0) return;
+          const geo = new THREE.BufferGeometry();
+          geo.setAttribute('position', new THREE.Float32BufferAttribute(sub.positions, 3));
+          geo.setAttribute('normal', new THREE.Float32BufferAttribute(sub.normals, 3));
+          geo.setAttribute('uv', new THREE.Float32BufferAttribute(sub.uvs, 2));
+          geo.setIndex(sub.indices);
+          const m = new THREE.Mesh(geo, mat);
+          m.position.y = yOff;
+          m.castShadow = cast;
+          m.receiveShadow = receive;
+          this.group.add(m);
+        };
+
+        buildSubMesh(data.top, jMat, 0.012, false, true);
+        buildSubMesh(data.sides, jSideMat, 0.0, true, true);
+        buildSubMesh(data.bottom, jBotMat, 0.0, true, false);
+
+        // Smooth curb rails ONLY along closed boundary arcs between road arms
         for (const run of data.curbRuns) {
           for (let i = 0; i < run.length - 1; i++) {
             const p0 = run[i];
@@ -109,10 +180,10 @@ export class TrackRenderer {
             const len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
             if (len < 0.2) continue;
             const segMesh = new THREE.Mesh(
-              new THREE.BoxGeometry(0.45, 0.28, len + 0.15),
+              new THREE.BoxGeometry(0.48, 0.24, len + 0.14),
               curbEdgeMat
             );
-            segMesh.position.set((p0.x + p1.x) * 0.5, j.center.y + 0.14, (p0.z + p1.z) * 0.5);
+            segMesh.position.set((p0.x + p1.x) * 0.5, j.center.y + 0.12, (p0.z + p1.z) * 0.5);
             segMesh.rotation.y = Math.atan2(p1.x - p0.x, p1.z - p0.z);
             this.group.add(segMesh);
           }
@@ -217,33 +288,35 @@ export class TrackRenderer {
       this.buildFinishGate(finishSeg);
     }
 
-    // Mystery Power-Up Boxes
-    for (let i = 0; i < track.powerUpSpawns.length; i++) {
-      const pos = track.powerUpSpawns[i];
-      const boxGroup = new THREE.Group();
-      boxGroup.position.set(pos.x, pos.y, pos.z);
-      const cube = new THREE.Mesh(
-        new THREE.BoxGeometry(1.25, 1.25, 1.25),
-        new THREE.MeshStandardMaterial({
-          color: '#fbbf24',
-          emissive: '#f59e0b',
-          emissiveIntensity: 0.3,
-          roughness: 0.25,
-        })
-      );
-      cube.castShadow = true;
-      const halo = new THREE.Mesh(
-        new THREE.OctahedronGeometry(1.12, 0),
-        new THREE.MeshBasicMaterial({
-          color: '#fef08a',
-          wireframe: true,
-          transparent: true,
-          opacity: 0.45,
-        })
-      );
-      boxGroup.add(cube, halo);
-      this.powerUpMeshes.set(`pbox_${i}`, boxGroup);
-      this.group.add(boxGroup);
+    // Optional Power-Up Pickups (strictly disabled by default unless host enables them)
+    if (options?.showPowerUps === true) {
+      for (let i = 0; i < track.powerUpSpawns.length; i++) {
+        const pos = track.powerUpSpawns[i];
+        const boxGroup = new THREE.Group();
+        boxGroup.position.set(pos.x, pos.y, pos.z);
+        const cube = new THREE.Mesh(
+          new THREE.BoxGeometry(1.25, 1.25, 1.25),
+          new THREE.MeshStandardMaterial({
+            color: '#fbbf24',
+            emissive: '#f59e0b',
+            emissiveIntensity: 0.3,
+            roughness: 0.25,
+          })
+        );
+        cube.castShadow = true;
+        const halo = new THREE.Mesh(
+          new THREE.OctahedronGeometry(1.12, 0),
+          new THREE.MeshBasicMaterial({
+            color: '#fef08a',
+            wireframe: true,
+            transparent: true,
+            opacity: 0.45,
+          })
+        );
+        boxGroup.add(cube, halo);
+        this.powerUpMeshes.set(`pbox_${i}`, boxGroup);
+        this.group.add(boxGroup);
+      }
     }
 
     // Theme Decorations
@@ -256,38 +329,47 @@ export class TrackRenderer {
   }
 
   /**
-   * Builds smooth continuous curved road, underside hull, anti-moire curbs,
-   * guardrails, and ramp glow strips without self-shadow striping.
+   * Builds volumetric 3D curved road geometry:
+   * - Top driving asphalt deck at exact sample y
+   * - Left & right solid vertical walls descending by roadThickness (default 0.6m)
+   * - Solid underside face with downward normals
+   * - Closed end caps at exposed starts/ends (omitted seamlessly at connected seams)
+   * - Connectivity-aware curbs & guardrails (never blocking intersections)
    */
   private buildSmoothRibbonMesh(
     samples: TrackSample[],
     theme: string,
     baseRoadTex: THREE.CanvasTexture,
-    baseCurbTex: THREE.CanvasTexture
+    baseCurbTex: THREE.CanvasTexture,
+    defaultThickness: number,
+    palette: { side: string; bottom: string; trim: string }
   ): void {
     if (samples.length < 2) return;
+    void theme;
 
     const buildStrip = (
+      sampleList: TrackSample[],
       offsetFn: (s: TrackSample) => { left: THREE.Vector3; right: THREE.Vector3; n: THREE.Vector3 },
       vScale: number,
       material: THREE.Material,
       castShadow: boolean,
       receiveShadow: boolean
     ) => {
+      if (sampleList.length < 2) return;
       const positions: number[] = [];
       const normals: number[] = [];
       const uvs: number[] = [];
       const indices: number[] = [];
 
-      for (let i = 0; i < samples.length; i++) {
-        const s = samples[i];
+      for (let i = 0; i < sampleList.length; i++) {
+        const s = sampleList[i];
         const { left, right, n } = offsetFn(s);
         positions.push(left.x, left.y, left.z, right.x, right.y, right.z);
         normals.push(n.x, n.y, n.z, n.x, n.y, n.z);
         const v = s.arcLength / vScale;
         uvs.push(0, v, 1, v);
 
-        if (i < samples.length - 1) {
+        if (i < sampleList.length - 1) {
           const base = i * 2;
           indices.push(base + 1, base, base + 2, base + 1, base + 2, base + 3);
         }
@@ -317,8 +399,9 @@ export class TrackRenderer {
       side: THREE.FrontSide,
     });
 
-    // 1. Clean velvety top road deck (receiveShadow=true, castShadow=false -> ZERO self-shadow striping!)
+    // 1. Clean top road deck at exact driving surface y (receiveShadow=true, castShadow=false)
     buildStrip(
+      samples,
       (s) => {
         const c = new THREE.Vector3(s.position.x, s.position.y, s.position.z);
         const r = new THREE.Vector3(s.right.x, s.right.y, s.right.z);
@@ -336,59 +419,107 @@ export class TrackRenderer {
       true
     );
 
-    // 2. Soft pastel underside hull & bevel skirts
-    const trimColor =
-      theme === 'candy_chaos'
-        ? '#f9a8d4'
-        : theme === 'lava_factory'
-        ? '#525f7a'
-        : '#5eead4';
-    const underMat = new THREE.MeshStandardMaterial({
-      color: trimColor,
-      roughness: 0.65,
-      metalness: 0.04,
-      side: THREE.DoubleSide,
+    // 2. Solid volumetric side walls + underside hull
+    const sideMat = new THREE.MeshStandardMaterial({
+      color: palette.side,
+      roughness: 0.66,
+      metalness: 0.06,
+      side: THREE.FrontSide,
+    });
+    const botMat = new THREE.MeshStandardMaterial({
+      color: palette.bottom,
+      roughness: 0.75,
+      metalness: 0.05,
+      side: THREE.FrontSide,
     });
 
     for (const side of [-1, 1]) {
       buildStrip(
+        samples,
         (s) => {
+          const thick = clampRoadThickness(s.roadThickness ?? defaultThickness);
           const c = new THREE.Vector3(s.position.x, s.position.y, s.position.z);
           const r = new THREE.Vector3(s.right.x, s.right.y, s.right.z);
           const n = new THREE.Vector3(s.normal.x, s.normal.y, s.normal.z);
-          const hw = s.width * 0.5;
+          const hw = s.width * 0.5 + 0.12;
+          const botHw = hw * 0.94;
           const topEdge = c.clone().addScaledVector(r, side * hw);
-          const botEdge = c.clone().addScaledVector(r, side * (hw * 0.84)).addScaledVector(n, -1.35);
+          const botEdge = c.clone().addScaledVector(r, side * botHw).addScaledVector(n, -thick);
           return side < 0
             ? { left: botEdge, right: topEdge, n: r.clone().multiplyScalar(-1) }
             : { left: topEdge, right: botEdge, n: r };
         },
         14,
-        underMat,
+        sideMat,
         true,
-        false
+        true
       );
     }
 
     buildStrip(
+      samples,
       (s) => {
+        const thick = clampRoadThickness(s.roadThickness ?? defaultThickness);
         const c = new THREE.Vector3(s.position.x, s.position.y, s.position.z);
         const r = new THREE.Vector3(s.right.x, s.right.y, s.right.z);
         const n = new THREE.Vector3(s.normal.x, s.normal.y, s.normal.z);
-        const hw = s.width * 0.42;
+        const botHw = (s.width * 0.5 + 0.12) * 0.94;
         return {
-          left: c.clone().addScaledVector(r, hw).addScaledVector(n, -1.35),
-          right: c.clone().addScaledVector(r, -hw).addScaledVector(n, -1.35),
+          left: c.clone().addScaledVector(r, botHw).addScaledVector(n, -thick),
+          right: c.clone().addScaledVector(r, -botHw).addScaledVector(n, -thick),
           n: n.clone().multiplyScalar(-1),
         };
       },
       14,
-      underMat,
+      botMat,
       true,
       false
     );
 
-    // 3. Clean alternating non-moire curbs
+    // 2b. Exposed end caps (strictly omitted where connected to another road or junction)
+    const addEndCap = (s: TrackSample, flipOutward: boolean) => {
+      const thick = clampRoadThickness(s.roadThickness ?? defaultThickness);
+      const c = new THREE.Vector3(s.position.x, s.position.y, s.position.z);
+      const r = new THREE.Vector3(s.right.x, s.right.y, s.right.z);
+      const n = new THREE.Vector3(s.normal.x, s.normal.y, s.normal.z);
+      const tVec = new THREE.Vector3(s.tangent.x, s.tangent.y, s.tangent.z);
+      const capNormal = flipOutward ? tVec.clone() : tVec.clone().multiplyScalar(-1);
+      const topHw = s.width * 0.5 + 0.12;
+      const botHw = topHw * 0.94;
+
+      const tl = c.clone().addScaledVector(r, -topHw);
+      const tr = c.clone().addScaledVector(r, topHw);
+      const bl = c.clone().addScaledVector(r, -botHw).addScaledVector(n, -thick);
+      const br = c.clone().addScaledVector(r, botHw).addScaledVector(n, -thick);
+
+      const pos = [tl.x, tl.y, tl.z, tr.x, tr.y, tr.z, bl.x, bl.y, bl.z, br.x, br.y, br.z];
+      const nrm = [
+        capNormal.x, capNormal.y, capNormal.z,
+        capNormal.x, capNormal.y, capNormal.z,
+        capNormal.x, capNormal.y, capNormal.z,
+        capNormal.x, capNormal.y, capNormal.z,
+      ];
+      const uvs = [0, 0, 1, 0, 0, 1, 1, 1];
+      const idx = flipOutward ? [0, 2, 1, 1, 2, 3] : [0, 1, 2, 1, 3, 2];
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geo.setIndex(idx);
+      const m = new THREE.Mesh(geo, sideMat);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      this.group.add(m);
+    };
+
+    if (!samples[0].suppressStartCap) {
+      addEndCap(samples[0], false);
+    }
+    if (!samples[samples.length - 1].suppressEndCap) {
+      addEndCap(samples[samples.length - 1], true);
+    }
+
+    // 3. Connectivity-aware alternating curbs (automatically split open at junctions)
     const cTex = baseCurbTex.clone();
     cTex.needsUpdate = true;
     const curbMat = new THREE.MeshStandardMaterial({
@@ -399,25 +530,40 @@ export class TrackRenderer {
     });
 
     for (const side of [-1, 1]) {
-      buildStrip(
-        (s) => {
-          const c = new THREE.Vector3(s.position.x, s.position.y, s.position.z);
-          const r = new THREE.Vector3(s.right.x, s.right.y, s.right.z);
-          const n = new THREE.Vector3(s.normal.x, s.normal.y, s.normal.z);
-          const inner = s.width * 0.5 - 0.55;
-          const outer = s.width * 0.5 + 0.14;
-          const pIn = c.clone().addScaledVector(r, side * inner).addScaledVector(n, 0.06);
-          const pOut = c.clone().addScaledVector(r, side * outer).addScaledVector(n, 0.12);
-          return side < 0 ? { left: pOut, right: pIn, n } : { left: pIn, right: pOut, n };
-        },
-        6.5,
-        curbMat,
-        false,
-        true
-      );
+      let curbRun: TrackSample[] = [];
+      const flushCurbRun = () => {
+        if (curbRun.length >= 2) {
+          buildStrip(
+            curbRun,
+            (s) => {
+              const c = new THREE.Vector3(s.position.x, s.position.y, s.position.z);
+              const r = new THREE.Vector3(s.right.x, s.right.y, s.right.z);
+              const n = new THREE.Vector3(s.normal.x, s.normal.y, s.normal.z);
+              const inner = s.width * 0.5 - 0.55;
+              const outer = s.width * 0.5 + 0.14;
+              const pIn = c.clone().addScaledVector(r, side * inner).addScaledVector(n, 0.06);
+              const pOut = c.clone().addScaledVector(r, side * outer).addScaledVector(n, 0.12);
+              return side < 0 ? { left: pOut, right: pIn, n } : { left: pIn, right: pOut, n };
+            },
+            6.5,
+            curbMat,
+            false,
+            true
+          );
+        }
+        curbRun = [];
+      };
+
+      for (const s of samples) {
+        const suppressed =
+          s.inJunctionMask || (side < 0 ? s.suppressLeftCurb : s.suppressRightCurb);
+        if (!suppressed) curbRun.push(s);
+        else flushCurbRun();
+      }
+      flushCurbRun();
     }
 
-    // 4. Smooth rounded guardrails + cute posts
+    // 4. Connectivity-aware smooth rounded guardrails (never block intersection entrances!)
     const railMat = new THREE.MeshStandardMaterial({
       color: '#fffdf7',
       roughness: 0.35,
@@ -429,11 +575,11 @@ export class TrackRenderer {
     });
     const postGeo = new THREE.CylinderGeometry(0.13, 0.15, 0.85, 10);
 
-    let run: TrackSample[] = [];
-    const flushRailRun = () => {
-      if (run.length >= 2) {
-        const localRun = run;
-        for (const side of [-1, 1]) {
+    for (const side of [-1, 1]) {
+      let railRun: TrackSample[] = [];
+      const flushRailRun = () => {
+        if (railRun.length >= 2) {
+          const localRun = railRun;
           const positions: number[] = [];
           const indices: number[] = [];
           for (let i = 0; i < localRun.length; i++) {
@@ -461,15 +607,17 @@ export class TrackRenderer {
           geo.computeVertexNormals();
           this.group.add(new THREE.Mesh(geo, railMat));
         }
-      }
-      run = [];
-    };
+        railRun = [];
+      };
 
-    for (const s of samples) {
-      if (s.guardRails) run.push(s);
-      else flushRailRun();
+      for (const s of samples) {
+        const suppressed =
+          s.inJunctionMask || (side < 0 ? s.suppressLeftCurb : s.suppressRightCurb);
+        if (s.guardRails && !suppressed) railRun.push(s);
+        else flushRailRun();
+      }
+      flushRailRun();
     }
-    flushRailRun();
 
     // 5. Smooth glowing boost strips along curved/sloped ramps
     const rampMat = new THREE.MeshBasicMaterial({

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { LIGHT_HEADLIGHTS, PlayerInfo, computeLobbySlotPositions } from '@rouzrun/shared';
 import { attachOrUpdateVehicleFlag } from './FlagClothSystem.js';
-import { VehicleRig, createVehicleMesh, syncVehiclePlateAndLights } from './VehicleMeshFactory.js';
+import { VehicleRig, createVehicleMesh, syncVehicleLights } from './VehicleMeshFactory.js';
+import type { NametagTarget } from './NameplateSystem.js';
 
 interface ShowroomSlot {
   player: PlayerInfo;
@@ -17,7 +18,7 @@ interface ShowroomSlot {
 
 /**
  * Interactive 3D suspended multiplayer lobby showroom supporting 2–16 vehicles
- * with real vehicle models, animated flags, personalized rear license plates,
+ * with real vehicle models, animated flags, floating cartoon nametags,
  * click/row vehicle inspection, mouse orbit/zoom, and smooth live updates.
  */
 export class LobbyShowroom {
@@ -112,8 +113,7 @@ export class LobbyShowroom {
         if (slot) {
           this.group.remove(slot.rig.root, slot.pedestal);
         }
-        const customWithPlate = { ...p.customization, licensePlate: p.name };
-        const rig = createVehicleMesh(customWithPlate);
+        const rig = createVehicleMesh(p.customization);
         rig.root.userData.lobbyPlayerId = p.id;
         rig.root.traverse((obj) => {
           obj.userData.lobbyPlayerId = p.id;
@@ -247,8 +247,8 @@ export class LobbyShowroom {
         slot.crown.position.y = 2.45 + Math.sin(timeSec * 3.0) * 0.12;
       }
 
-      // Sync exact username license plate & soft showroom headlights
-      syncVehiclePlateAndLights(slot.rig, slot.player.name, LIGHT_HEADLIGHTS, timeSec, false, false);
+      // Soft showroom headlights
+      syncVehicleLights(slot.rig, LIGHT_HEADLIGHTS, timeSec, false, false);
 
       slot.rig.flagInstance = attachOrUpdateVehicleFlag(
         slot.rig.flagAnchor,
@@ -298,5 +298,24 @@ export class LobbyShowroom {
       camera.fov += (52 - camera.fov) * camAlpha;
       camera.updateProjectionMatrix();
     }
+  }
+
+  getNametagTargets(localPlayerId: string | null): NametagTarget[] {
+    if (!this.group.visible) return [];
+    const list: NametagTarget[] = [];
+    for (const [pid, slot] of this.slots.entries()) {
+      list.push({
+        id: pid,
+        name: slot.player.name,
+        position: {
+          x: slot.rig.root.position.x,
+          y: slot.rig.root.position.y,
+          z: slot.rig.root.position.z,
+        },
+        color: slot.player.avatarColor || slot.player.customization.primaryColor || '#38bdf8',
+        isLocal: pid === localPlayerId,
+      });
+    }
+    return list;
   }
 }

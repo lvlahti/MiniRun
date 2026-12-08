@@ -724,6 +724,7 @@ class RouzRunApp {
   }
 
   private showMainMenu(): void {
+    document.getElementById('btn-return-to-editor')?.remove();
     this.screen = 'menu';
     this.clearPhaseTickTimers();
     this.engine.enterMenuShowcase(this.customization);
@@ -809,7 +810,8 @@ class RouzRunApp {
             this.engine,
             this.audio,
             this.net,
-            (track) => this.startSoloPractice(track),
+            (track, spawnOverride, returnToEditor) =>
+              this.startSoloPractice(track, spawnOverride, returnToEditor),
             () => this.showMainMenu()
           );
           ed.render(this.uiLayer);
@@ -851,11 +853,16 @@ class RouzRunApp {
     this.syncViewToRoomState();
   }
 
-  private startSoloPractice(track = getMapById('sky_islands')): void {
+  private startSoloPractice(
+    track = getMapById('sky_islands'),
+    spawnOverride?: { position: { x: number; y: number; z: number }; yaw: number },
+    returnToEditor?: () => void
+  ): void {
+    document.getElementById('btn-return-to-editor')?.remove();
     this.screen = 'practice';
     this.engine.clearPracticeAll();
     this.engine.practiceCredits = 999;
-    this.engine.startPracticeRace(track, this.customization);
+    this.engine.startPracticeRace(track, this.customization, spawnOverride);
     this.hud.mount({
       round: 1,
       totalRounds: 1,
@@ -865,6 +872,20 @@ class RouzRunApp {
       maxSpeedKmh: this.engine.practiceSettings.maxSpeedKmh,
       ownedTriggerTraps: [],
     });
+    if (returnToEditor) {
+      const btn = document.createElement('button');
+      btn.id = 'btn-return-to-editor';
+      btn.textContent = '← Return to Editor';
+      btn.style.cssText =
+        'position:fixed;bottom:18px;left:18px;z-index:60;padding:9px 18px;border-radius:999px;border:2px solid #38bdf8;background:rgba(15,23,42,0.92);color:#f8fafc;font-weight:800;font-size:13px;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,0.45);';
+      btn.addEventListener('click', () => {
+        btn.remove();
+        this.screen = 'editor';
+        this.engine.clearPracticeAll();
+        returnToEditor();
+      });
+      document.body.appendChild(btn);
+    }
   }
 
   private openPracticeBuilder(): void {

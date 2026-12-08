@@ -4,13 +4,25 @@ import {
   TrackDefinition,
   TrackJunctionDef,
   TrackSegment,
+  clampRoadThickness,
 } from './types.js';
+
+export interface VolumetricSubMeshData {
+  positions: number[];
+  normals: number[];
+  uvs: number[];
+  indices: number[];
+}
 
 export interface JunctionMeshGeometryData {
   positions: number[];
   normals: number[];
   uvs: number[];
   indices: number[];
+  top: VolumetricSubMeshData;
+  sides: VolumetricSubMeshData;
+  bottom: VolumetricSubMeshData;
+  thickness: number;
   curbRuns: Array<Array<{ x: number; y: number; z: number }>>;
 }
 
@@ -38,18 +50,22 @@ function angleDiff(a: number, b: number): number {
 }
 
 /**
- * Generates a unified, continuous, triangulated road deck mesh (and curb arcs
- * only between connecting road arms) for intersections, roundabouts, and Y splits.
+ * Generates a volumetric 3D unified, triangulated road deck mesh (top asphalt, solid side walls,
+ * solid underside hull, and curb arcs ONLY between connecting road arms) for intersections,
+ * roundabouts, and Y splits with upward +Y top normals and downward -Y bottom normals.
  */
 export function generateJunctionMeshData(j: TrackJunctionDef): JunctionMeshGeometryData {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  const armAngles = getDefaultArmAngles(j);
-  const armHalfAng = Math.atan2(j.width * 0.52, Math.max(4, j.radius));
+  const top: VolumetricSubMeshData = { positions: [], normals: [], uvs: [], indices: [] };
+  const sides: VolumetricSubMeshData = { positions: [], normals: [], uvs: [], indices: [] };
+  const bottom: VolumetricSubMeshData = { positions: [], normals: [], uvs: [], indices: [] };
+  const thickness = clampRoadThickness(j.roadThickness);
+  const topY = j.center.y;
+  const botY = j.center.y - thickness;
 
-  const ringSteps = j.kind === 'roundabout' ? 44 : 36;
+  const armAngles = getDefaultArmAngles(j);
+  const armHalfAng = Math.atan2(j.width * 0.54, Math.max(4, j.radius));
+
+  const ringSteps = j.kind === 'roundabout' ? 48 : 40;
   const outerPts: Array<{ x: number; z: number; angle: number; isArmOpening: boolean }> = [];
 
   for (let i = 0; i < ringSteps; i++) {
@@ -61,7 +77,8 @@ export function generateJunctionMeshData(j: TrackJunctionDef): JunctionMeshGeome
       if (diff <= armHalfAng) {
         isArmOpening = true;
         const t = 1 - diff / armHalfAng;
-        flare = Math.max(flare, t * j.width * 0.28);
+        const smooth = t * t * (3 - 2 * t);
+        flare = Math.max(flare, smooth * j.width * 0.34);
       }
     }
     const r = j.radius + flare;
@@ -73,6 +90,35 @@ export function generateJunctionMeshData(j: TrackJunctionDef): JunctionMeshGeome
     });
   }
 
+  const pushSideQuad = (
+    p0: { x: number; z: number },
+    p1: { x: number; z: number },
+    flipNormal = false
+  ) => {
+    const dx = p1.x - p0.x;
+    const dz = p1.z - p0.z;
+    const len = Math.hypot(dx, dz) || 1;
+    // Outward normal for clockwise XZ perimeter (p(a) = (sin a, cos a))
+    const sign = flipNormal ? -1 : 1;
+    const nx = (dz / len) * sign;
+    const nz = (-dx / len) * sign;
+
+    const base = sides.positions.length / 3;
+    sides.positions.push(
+      p0.x, topY, p0.z,
+      p0.x, botY, p0.z,
+      p1.x, topY, p1.z,
+      p1.x, botY, p1.z
+    );
+    sides.normals.push(nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz);
+    sides.uvs.push(0, 0, 0, thickness, len * 0.25, 0, len * 0.25, thickness);
+    if (!flipNormal) {
+      sides.indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+    } else {
+      sides.indices.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    }
+  };
+
   if (j.kind === 'roundabout') {
     const innerR = Math.max(3.5, j.innerRadius ?? j.radius * 0.42);
     for (let i = 0; i < ringSteps; i++) {
@@ -82,40 +128,72 @@ export function generateJunctionMeshData(j: TrackJunctionDef): JunctionMeshGeome
       const ox = outerPts[i].x;
       const oz = outerPts[i].z;
 
-      positions.push(ix, j.center.y, iz, ox, j.center.y, oz);
-      normals.push(0, 1, 0, 0, 1, 0);
-      uvs.push(ix * 0.08, iz * 0.08, ox * 0.08, oz * 0.08);
+      top.positions.push(ix, topY, iz, ox, topY, oz);
+      top.normals.push(0, 1, 0, 0, 1, 0);
+      top.uvs.push(ix * 0.08, iz * 0.08, ox * 0.08, oz * 0.08);
+
+      bottom.positions.push(ix, botY, iz, ox, botY, oz);
+      bottom.normals.push(0, -1, 0, 0, -1, 0);
+      bottom.uvs.push(ix * 0.08, iz * 0.08, ox * 0.08, oz * 0.08);
 
       const next = (i + 1) % ringSteps;
       const b0 = i * 2;
       const b1 = next * 2;
-      indices.push(b0, b1, b0 + 1, b0 + 1, b1, b1 + 1);
+      // Upward +Y normal for top ring, downward -Y normal for bottom ring
+      top.indices.push(b0, b0 + 1, b1, b0 + 1, b1 + 1, b1);
+      bottom.indices.push(b0, b1, b0 + 1, b0 + 1, b1, b1 + 1);
+    }
+
+    // Inner & outer side walls
+    for (let i = 0; i < ringSteps; i++) {
+      const next = (i + 1) % ringSteps;
+      const a0 = outerPts[i].angle;
+      const a1 = outerPts[next].angle;
+      pushSideQuad(
+        { x: j.center.x + Math.sin(a0) * innerR, z: j.center.z + Math.cos(a0) * innerR },
+        { x: j.center.x + Math.sin(a1) * innerR, z: j.center.z + Math.cos(a1) * innerR },
+        true
+      );
+      if (!outerPts[i].isArmOpening || !outerPts[next].isArmOpening) {
+        pushSideQuad(outerPts[i], outerPts[next], false);
+      }
     }
   } else {
-    // Hub vertex + outer perimeter fan + smoothly blended flared arm tabs
-    positions.push(j.center.x, j.center.y, j.center.z);
-    normals.push(0, 1, 0);
-    uvs.push(j.center.x * 0.08, j.center.z * 0.08);
+    // Center hub + volumetric outer fan (CCW upward normal: (0, i+1, next))
+    top.positions.push(j.center.x, topY, j.center.z);
+    top.normals.push(0, 1, 0);
+    top.uvs.push(j.center.x * 0.08, j.center.z * 0.08);
+
+    bottom.positions.push(j.center.x, botY, j.center.z);
+    bottom.normals.push(0, -1, 0);
+    bottom.uvs.push(j.center.x * 0.08, j.center.z * 0.08);
 
     for (let i = 0; i < ringSteps; i++) {
       const p = outerPts[i];
-      positions.push(p.x, j.center.y, p.z);
-      normals.push(0, 1, 0);
-      uvs.push(p.x * 0.08, p.z * 0.08);
+      top.positions.push(p.x, topY, p.z);
+      top.normals.push(0, 1, 0);
+      top.uvs.push(p.x * 0.08, p.z * 0.08);
+
+      bottom.positions.push(p.x, botY, p.z);
+      bottom.normals.push(0, -1, 0);
+      bottom.uvs.push(p.x * 0.08, p.z * 0.08);
+
       const next = ((i + 1) % ringSteps) + 1;
-      indices.push(0, next, i + 1);
+      top.indices.push(0, i + 1, next);
+      bottom.indices.push(0, next, i + 1);
     }
 
-    // Add arm aprons extending outward smoothly along each branch vector
+    // Add volumetric arm aprons extending cleanly out along each branch (top + underside + left/right walls)
     for (const armA of armAngles) {
       const fx = Math.sin(armA);
       const fz = Math.cos(armA);
       const rx = fz;
       const rz = -fx;
-      const baseDist = j.radius * 0.55;
-      const tipDist = j.radius * 1.32;
-      const hw = j.width * 0.52;
-      const vBase = positions.length / 3;
+      const baseDist = j.radius * 0.62;
+      const tipDist = j.radius * 1.24;
+      const hw = j.width * 0.51;
+      const tBase = top.positions.length / 3;
+      const bBase = bottom.positions.length / 3;
 
       const corners = [
         { x: j.center.x + fx * baseDist - rx * hw, z: j.center.z + fz * baseDist - rz * hw },
@@ -124,11 +202,28 @@ export function generateJunctionMeshData(j: TrackJunctionDef): JunctionMeshGeome
         { x: j.center.x + fx * tipDist + rx * hw, z: j.center.z + fz * tipDist + rz * hw },
       ];
       for (const c of corners) {
-        positions.push(c.x, j.center.y, c.z);
-        normals.push(0, 1, 0);
-        uvs.push(c.x * 0.08, c.z * 0.08);
+        top.positions.push(c.x, topY, c.z);
+        top.normals.push(0, 1, 0);
+        top.uvs.push(c.x * 0.08, c.z * 0.08);
+
+        bottom.positions.push(c.x, botY, c.z);
+        bottom.normals.push(0, -1, 0);
+        bottom.uvs.push(c.x * 0.08, c.z * 0.08);
       }
-      indices.push(vBase + 1, vBase, vBase + 2, vBase + 1, vBase + 2, vBase + 3);
+      top.indices.push(tBase, tBase + 1, tBase + 2, tBase + 1, tBase + 3, tBase + 2);
+      bottom.indices.push(bBase, bBase + 2, bBase + 1, bBase + 1, bBase + 2, bBase + 3);
+
+      // Side walls on arm left & right edges (no tip end-cap because road connects there)
+      pushSideQuad(corners[0], corners[2], true);
+      pushSideQuad(corners[1], corners[3], false);
+    }
+
+    // Perimeter side walls ONLY between connecting arms
+    for (let i = 0; i < ringSteps; i++) {
+      const next = (i + 1) % ringSteps;
+      if (!outerPts[i].isArmOpening || !outerPts[next].isArmOpening) {
+        pushSideQuad(outerPts[i], outerPts[next], false);
+      }
     }
   }
 
@@ -138,7 +233,7 @@ export function generateJunctionMeshData(j: TrackJunctionDef): JunctionMeshGeome
   for (let i = 0; i <= ringSteps; i++) {
     const p = outerPts[i % ringSteps];
     if (!p.isArmOpening) {
-      curRun.push({ x: p.x, y: j.center.y + 0.06, z: p.z });
+      curRun.push({ x: p.x, y: topY + 0.06, z: p.z });
     } else if (curRun.length >= 2) {
       curbRuns.push(curRun);
       curRun = [];
@@ -148,7 +243,17 @@ export function generateJunctionMeshData(j: TrackJunctionDef): JunctionMeshGeome
   }
   if (curRun.length >= 2) curbRuns.push(curRun);
 
-  return { positions, normals, uvs, indices, curbRuns };
+  return {
+    positions: top.positions,
+    normals: top.normals,
+    uvs: top.uvs,
+    indices: top.indices,
+    top,
+    sides,
+    bottom,
+    thickness,
+    curbRuns,
+  };
 }
 
 export function isPointInTrackHole(

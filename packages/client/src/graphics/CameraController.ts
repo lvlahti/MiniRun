@@ -13,6 +13,19 @@ export type CameraMode =
 
 export type SpectatorMode = 'spec_follow' | 'spec_free' | 'spec_cinematic' | 'spec_overhead';
 
+export type EditorViewPreset = 'perspective' | 'top' | 'front' | 'side' | 'free';
+
+export interface EditorCameraSnapshot {
+  target: { x: number; y: number; z: number };
+  yaw: number;
+  pitch: number;
+  zoom: number;
+  preset: EditorViewPreset;
+  freePos: { x: number; y: number; z: number };
+  freeYaw: number;
+  freePitch: number;
+}
+
 const ZOOM_STORAGE_KEY = 'minirun_cam_zoom_v1';
 const FOV_STORAGE_KEY = 'minirun_cam_fov_v1';
 const CINE_FALL_KEY = 'minirun_cine_fall_v1';
@@ -34,6 +47,7 @@ export class CameraController {
   buildYaw = 0.6;
   buildPitch = 0.85;
   buildZoom = 56;
+  editorViewPreset: EditorViewPreset = 'perspective';
 
   // Free spectator flight state
   freePos = new THREE.Vector3(0, 32, -16);
@@ -199,10 +213,113 @@ export class CameraController {
 
   focusBuildingOn(x: number, y: number, z: number): void {
     this.buildTarget.set(x, y, z);
+    if (this.editorViewPreset === 'free') {
+      const horiz = Math.cos(Math.max(0.3, this.buildPitch)) * Math.min(this.buildZoom, 48);
+      const vert = Math.sin(Math.max(0.3, this.buildPitch)) * Math.min(this.buildZoom, 48);
+      this.freePos.set(
+        x + Math.sin(this.buildYaw) * horiz,
+        y + Math.max(8, vert),
+        z + Math.cos(this.buildYaw) * horiz
+      );
+      this.freeYaw = this.buildYaw;
+      this.freePitch = -clamp(this.buildPitch * 0.72, 0.2, 1.1);
+    }
     this.initializedChase = false;
   }
 
+  frameBuildingBounds(
+    min: { x: number; y: number; z: number },
+    max: { x: number; y: number; z: number }
+  ): void {
+    const cx = (min.x + max.x) * 0.5;
+    const cy = (min.y + max.y) * 0.5;
+    const cz = (min.z + max.z) * 0.5;
+    const span = Math.max(24, Math.hypot(max.x - min.x, max.y - min.y, max.z - min.z));
+    this.buildZoom = clamp(span * 0.85, 22, 240);
+    this.focusBuildingOn(cx, cy, cz);
+  }
+
+  setEditorViewPreset(preset: EditorViewPreset): void {
+    this.editorViewPreset = preset;
+    if (preset === 'top') {
+      this.buildYaw = 0;
+      this.buildPitch = 1.54;
+    } else if (preset === 'front') {
+      this.buildYaw = 0;
+      this.buildPitch = 0.14;
+    } else if (preset === 'side') {
+      this.buildYaw = Math.PI * 0.5;
+      this.buildPitch = 0.14;
+    } else if (preset === 'perspective') {
+      this.buildYaw = 0.62;
+      this.buildPitch = 0.76;
+    } else if (preset === 'free') {
+      this.freePos.copy(this.currentPos);
+      this.freeYaw = this.buildYaw;
+      this.freePitch = -clamp(this.buildPitch * 0.72, 0.12, 1.15);
+    }
+  }
+
+  captureEditorSnapshot(): EditorCameraSnapshot {
+    return {
+      target: { x: this.buildTarget.x, y: this.buildTarget.y, z: this.buildTarget.z },
+      yaw: this.buildYaw,
+      pitch: this.buildPitch,
+      zoom: this.buildZoom,
+      preset: this.editorViewPreset,
+      freePos: { x: this.freePos.x, y: this.freePos.y, z: this.freePos.z },
+      freeYaw: this.freeYaw,
+      freePitch: this.freePitch,
+    };
+  }
+
+  restoreEditorSnapshot(snap: EditorCameraSnapshot): void {
+    this.buildTarget.set(snap.target.x, snap.target.y, snap.target.z);
+    this.buildYaw = snap.yaw;
+    this.buildPitch = snap.pitch;
+    this.buildZoom = snap.zoom;
+    this.editorViewPreset = snap.preset;
+    this.freePos.set(snap.freePos.x, snap.freePos.y, snap.freePos.z);
+    this.freeYaw = snap.freeYaw;
+    this.freePitch = snap.freePitch;
+    this.initializedChase = false;
+  }
+
+  moveBuildingCamera(right: number, up: number, forward: number, sprint: boolean, dt: number): void {
+    if (right === 0 && up === 0 && forward === 0) return;
+    if (this.editorViewPreset === 'free') {
+      const spd = (sprint ? 72 : 28) * dt;
+      const fx = -Math.sin(this.freeYaw) * Math.cos(this.freePitch);
+      const fy = Math.sin(this.freePitch);
+      const fz = -Math.cos(this.freeYaw) * Math.cos(this.freePitch);
+      const rx = Math.cos(this.freeYaw);
+      const rz = -Math.sin(this.freeYaw);
+      this.freePos.x += (fx * forward + rx * right) * spd;
+      this.freePos.y += (fy * forward + up) * spd;
+      this.freePos.z += (fz * forward + rz * right) * spd;
+      return;
+    }
+
+    const spd = clamp(this.buildZoom * 0.55, 18, 120) * (sprint ? 2.3 : 1.0) * dt;
+    const fx = -Math.sin(this.buildYaw);
+    const fz = -Math.cos(this.buildYaw);
+    const rx = Math.cos(this.buildYaw);
+    const rz = -Math.sin(this.buildYaw);
+    this.buildTarget.x += (fx * forward + rx * right) * spd;
+    this.buildTarget.y += up * spd * 0.75;
+    this.buildTarget.z += (fz * forward + rz * right) * spd;
+  }
+
   panBuilding(dxScreen: number, dyScreen: number): void {
+    if (this.editorViewPreset === 'free') {
+      const panSpeed = 0.08 * this.sensitivity;
+      const rx = Math.cos(this.freeYaw);
+      const rz = -Math.sin(this.freeYaw);
+      this.freePos.x -= rx * dxScreen * panSpeed;
+      this.freePos.z -= rz * dxScreen * panSpeed;
+      this.freePos.y += dyScreen * panSpeed;
+      return;
+    }
     const panSpeed = this.buildZoom * 0.0018 * this.sensitivity;
     const fx = -Math.sin(this.buildYaw);
     const fz = -Math.cos(this.buildYaw);
@@ -214,12 +331,30 @@ export class CameraController {
   }
 
   rotateBuilding(dxScreen: number, dyScreen: number): void {
+    if (this.editorViewPreset === 'free') {
+      this.freeYaw -= dxScreen * 0.0045 * this.sensitivity;
+      this.freePitch = clamp(this.freePitch - dyScreen * 0.0045 * this.sensitivity, -1.45, 1.3);
+      return;
+    }
+    if (this.editorViewPreset === 'top') {
+      this.editorViewPreset = 'perspective';
+    }
     this.buildYaw -= dxScreen * 0.006 * this.sensitivity;
-    this.buildPitch = clamp(this.buildPitch + dyScreen * 0.005 * this.sensitivity, 0.35, 1.38);
+    this.buildPitch = clamp(this.buildPitch + dyScreen * 0.005 * this.sensitivity, 0.08, 1.54);
   }
 
   zoomBuilding(delta: number): void {
-    this.buildZoom = clamp(this.buildZoom + delta * 0.06, 18, 160);
+    if (this.editorViewPreset === 'free') {
+      const step = -Math.sign(delta) * Math.min(18, Math.abs(delta) * 0.04);
+      const fx = -Math.sin(this.freeYaw) * Math.cos(this.freePitch);
+      const fy = Math.sin(this.freePitch);
+      const fz = -Math.cos(this.freeYaw) * Math.cos(this.freePitch);
+      this.freePos.x += fx * step;
+      this.freePos.y += fy * step;
+      this.freePos.z += fz * step;
+      return;
+    }
+    this.buildZoom = clamp(this.buildZoom + delta * 0.065, 12, 260);
   }
 
   update(
@@ -266,15 +401,24 @@ export class CameraController {
       desiredFov = 54;
     } else if (this.mode === 'building') {
       this.initializedChase = false;
-      const horiz = Math.cos(this.buildPitch) * this.buildZoom;
-      const vert = Math.sin(this.buildPitch) * this.buildZoom;
-      desiredPos.set(
-        this.buildTarget.x + Math.sin(this.buildYaw) * horiz,
-        this.buildTarget.y + vert,
-        this.buildTarget.z + Math.cos(this.buildYaw) * horiz
-      );
-      desiredLook.copy(this.buildTarget);
-      desiredFov = 54;
+      if (this.editorViewPreset === 'free') {
+        desiredPos.copy(this.freePos);
+        const fx = -Math.sin(this.freeYaw) * Math.cos(this.freePitch);
+        const fy = Math.sin(this.freePitch);
+        const fz = -Math.cos(this.freeYaw) * Math.cos(this.freePitch);
+        desiredLook.set(this.freePos.x + fx * 18, this.freePos.y + fy * 18, this.freePos.z + fz * 18);
+        desiredFov = 58;
+      } else {
+        const horiz = Math.cos(this.buildPitch) * this.buildZoom;
+        const vert = Math.sin(this.buildPitch) * this.buildZoom;
+        desiredPos.set(
+          this.buildTarget.x + Math.sin(this.buildYaw) * horiz,
+          this.buildTarget.y + vert,
+          this.buildTarget.z + Math.cos(this.buildYaw) * horiz
+        );
+        desiredLook.copy(this.buildTarget);
+        desiredFov = this.editorViewPreset === 'top' ? 46 : 54;
+      }
     } else if (this.mode === 'spectator') {
       this.initializedChase = false;
       if (this.spectatorMode === 'spec_free') {

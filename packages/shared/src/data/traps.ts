@@ -1225,7 +1225,7 @@ export function createPresetSettings(
     turboRechargeEnabled: false,
     maxBoostedSpeedKmh: 100,
     nitroEnabled: true,
-    powerUpsEnabled: true,
+    powerUpsEnabled: false,
     nitroStrength: 1.0,
     jumpForce: 9.2,
     jumpCooldownSec: 0.85,

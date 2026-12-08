@@ -13,7 +13,6 @@ import {
   WheelStyle,
 } from '@rouzrun/shared';
 import { getNumberDecalTexture } from './Textures.js';
-import { createRearLicensePlateMesh, updateRearLicensePlateMesh } from './LicensePlateSystem.js';
 import { VehicleFlagInstance, attachOrUpdateVehicleFlag } from './FlagClothSystem.js';
 
 export interface VehicleRig {
@@ -21,8 +20,6 @@ export interface VehicleRig {
   bodyGroup: THREE.Group;
   flagAnchor: THREE.Group;
   flagInstance: VehicleFlagInstance | null;
-  plateAnchor: THREE.Group;
-  plateMesh: THREE.Group;
   wheels: THREE.Group[];
   wheelMounts: THREE.Group[];
   wheelRestY: number[];
@@ -990,18 +987,6 @@ export function createVehicleMesh(custom: VehicleCustomization): VehicleRig {
     true
   );
 
-  // Personalized 3D Rear License Plate mounted firmly onto bodyGroup
-  const plateAnchor = new THREE.Group();
-  const pOff = def.plateMountOffset ?? { x: 0, y: 0.38, z: -1.3 };
-  plateAnchor.position.set(
-    pOff.x / VEHICLE_SCALE,
-    pOff.y / VEHICLE_SCALE,
-    Math.min(zBack - 0.22, pOff.z / VEHICLE_SCALE)
-  );
-  const plateMesh = createRearLicensePlateMesh(custom.licensePlate || 'Driver');
-  plateAnchor.add(plateMesh);
-  bodyGroup.add(plateAnchor);
-
   // Lightweight local-only headlight beam cone (subtle ground glow without multi-vehicle light cost)
   const headlightBeam = new THREE.Mesh(
     new THREE.ConeGeometry(2.4, 8.5, 14, 1, true),
@@ -1023,8 +1008,6 @@ export function createVehicleMesh(custom: VehicleCustomization): VehicleRig {
     bodyGroup,
     flagAnchor,
     flagInstance,
-    plateAnchor,
-    plateMesh,
     wheels,
     wheelMounts,
     wheelRestY,
@@ -1042,15 +1025,13 @@ export function createVehicleMesh(custom: VehicleCustomization): VehicleRig {
   };
 }
 
-export function syncVehiclePlateAndLights(
+export function syncVehicleLights(
   rig: VehicleRig,
-  username: string,
   lightFlags: number,
   timeSec: number,
   isLocal: boolean,
   dynamicLightingEnabled = true
 ): void {
-  updateRearLicensePlateMesh(rig.plateMesh, username);
 
   const headsOn = (lightFlags & LIGHT_HEADLIGHTS) !== 0;
   const brakeOn = (lightFlags & LIGHT_BRAKE) !== 0;

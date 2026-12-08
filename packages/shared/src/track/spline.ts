@@ -1,10 +1,14 @@
 import { Vec3 } from '../types/game.js';
+import { analyzeTrackConnectivity } from './roadNetwork.js';
 import {
+  RoadNetworkSummary,
   SegmentKind,
   TrackControlPoint,
+  TrackJunctionDef,
   TrackRibbon,
   TrackSample,
   TrackSegment,
+  clampRoadThickness,
 } from './types.js';
 
 function dist3(a: Vec3, b: Vec3): number {
@@ -130,6 +134,7 @@ function sampleRawRibbon(ribbon: TrackRibbon, targetStepMeters = 2.0): TrackSamp
     pos: Vec3;
     width: number;
     bank: number;
+    thickness: number;
     kind: SegmentKind;
     guardRails: boolean;
     isProtected: boolean;
@@ -159,7 +164,10 @@ function sampleRawRibbon(ribbon: TrackRibbon, targetStepMeters = 2.0): TrackSamp
       const pos = evalCentripetalCatmullRom(p0, p1, p2, p3, u);
       const s = smoothstep(u);
       const width = p1.width + (p2.width - p1.width) * s;
-      const bank = (p1.bankAngle ?? 0) + ((p2.bankAngle ?? 0) - (p1.bankAngle ?? 0)) * s;
+    const bank = (p1.bankAngle ?? 0) + ((p2.bankAngle ?? 0) - (p1.bankAngle ?? 0)) * s;
+    const thickA = clampRoadThickness(p1.roadThickness ?? ribbon.roadThickness);
+    const thickB = clampRoadThickness(p2.roadThickness ?? ribbon.roadThickness);
+    const thickness = thickA + (thickB - thickA) * s;
 
       if (prevPos) {
         totalLen += dist3(prevPos, pos);
@@ -170,6 +178,7 @@ function sampleRawRibbon(ribbon: TrackRibbon, targetStepMeters = 2.0): TrackSamp
         pos,
         width,
         bank,
+        thickness,
         kind: spanKind,
         guardRails: spanGuard,
         isProtected: spanProt,
@@ -197,6 +206,7 @@ function sampleRawRibbon(ribbon: TrackRibbon, targetStepMeters = 2.0): TrackSamp
     const pos = lerpVec3(d0.pos, d1.pos, alpha);
     const width = d0.width + (d1.width - d0.width) * alpha;
     const bank = d0.bank + (d1.bank - d0.bank) * alpha;
+    const roadThickness = d0.thickness + (d1.thickness - d0.thickness) * alpha;
     const prog =
       ribbon.progressStart +
       (k / count) * (ribbon.progressEnd - ribbon.progressStart);
@@ -211,6 +221,7 @@ function sampleRawRibbon(ribbon: TrackRibbon, targetStepMeters = 2.0): TrackSamp
       normal: { x: 0, y: 1, z: 0 },
       width,
       bankAngle: bank,
+      roadThickness,
       kind: alpha < 0.5 ? d0.kind : d1.kind,
       guardRails: d0.guardRails || d1.guardRails,
       isProtected: d0.isProtected || d1.isProtected,
@@ -244,8 +255,10 @@ function sampleRawRibbon(ribbon: TrackRibbon, targetStepMeters = 2.0): TrackSamp
  */
 export function compileTrackRibbons(
   ribbons: TrackRibbon[],
-  stepMeters = 2.0
-): { samples: TrackSample[]; segments: TrackSegment[] } {
+  stepMeters = 2.0,
+  junctions: TrackJunctionDef[] = [],
+  defaultThickness?: number
+): { samples: TrackSample[]; segments: TrackSegment[]; networkSummary: RoadNetworkSummary } {
   const allSamples: TrackSample[] = [];
   const allSegments: TrackSegment[] = [];
 
@@ -274,5 +287,12 @@ export function compileTrackRibbons(
     }
   }
 
-  return { samples: allSamples, segments: allSegments };
+  const networkSummary = analyzeTrackConnectivity({
+    ribbons,
+    samples: allSamples,
+    junctions,
+    defaultThickness,
+  });
+
+  return { samples: allSamples, segments: allSegments, networkSummary };
 }

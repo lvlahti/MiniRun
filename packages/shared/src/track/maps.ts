@@ -1,7 +1,14 @@
 import { recommendRaceDurationSec } from '../physics/vehicleConfig.js';
 import { computeTrackRouteLength } from './geometry.js';
 import { compileTrackRibbons } from './spline.js';
-import { TrackCheckpoint, TrackDefinition, TrackRibbon, TrackSample } from './types.js';
+import {
+  DEFAULT_ROAD_THICKNESS,
+  TrackCheckpoint,
+  TrackDefinition,
+  TrackJunctionDef,
+  TrackRibbon,
+  TrackSample,
+} from './types.js';
 
 function checkpointFromSample(index: number, sample: TrackSample): TrackCheckpoint {
   return {
@@ -101,7 +108,29 @@ function createSkyIslandsMap(): TrackDefinition {
     },
   ];
 
-  const { samples, segments } = compileTrackRibbons(ribbons, 2.0);
+  const junctions: TrackJunctionDef[] = [
+    {
+      id: 'sky_split',
+      kind: 'y_split',
+      center: { x: 38, y: 14.5, z: 118 },
+      radius: 13,
+      width: 15,
+      rotationY: 1.15,
+      armAnglesRad: [-2.4, 1.5, 0.72],
+      progress: 0.2,
+    },
+    {
+      id: 'sky_merge',
+      kind: 'y_merge',
+      center: { x: 104, y: 18.0, z: 26 },
+      radius: 13,
+      width: 15,
+      rotationY: Math.PI,
+      armAnglesRad: [Math.PI, 0.15, -0.7],
+      progress: 0.44,
+    },
+  ];
+  const { samples, segments } = compileTrackRibbons(ribbons, 2.0, junctions, DEFAULT_ROAD_THICKNESS);
   const cp1 = findClosestSample(samples, 'sky_r1', 0.28);
   const cp2 = findClosestSample(samples, 'sky_r2', 0.68);
 
@@ -113,31 +142,11 @@ function createSkyIslandsMap(): TrackDefinition {
     difficulty: 'Easy',
     sizeCategory: 'small',
     fallLimitY: -22,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     ribbons,
     samples,
     segments,
-    junctions: [
-      {
-        id: 'sky_split',
-        kind: 'y_split',
-        center: { x: 38, y: 14.5, z: 118 },
-        radius: 13,
-        width: 15,
-        rotationY: 1.15,
-        armAnglesRad: [-2.4, 1.5, 0.72],
-        progress: 0.2,
-      },
-      {
-        id: 'sky_merge',
-        kind: 'y_merge',
-        center: { x: 104, y: 18.0, z: 26 },
-        radius: 13,
-        width: 15,
-        rotationY: Math.PI,
-        armAnglesRad: [Math.PI, 0.15, -0.7],
-        progress: 0.44,
-      },
-    ],
+    junctions,
     holes: [{ id: 'sky_hole_1', center: { x: 6, y: 19.8, z: -74.5 }, radius: 2.2 }],
     checkpoints: [checkpointFromSample(1, cp1), checkpointFromSample(2, cp2)],
     powerUpSpawns: [
@@ -209,7 +218,30 @@ function createMiniTownMap(): TrackDefinition {
     },
   ];
 
-  const { samples, segments } = compileTrackRibbons(ribbons, 2.0);
+  const junctions: TrackJunctionDef[] = [
+    {
+      id: 'town_roundabout',
+      kind: 'roundabout',
+      center: { x: 0, y: 12, z: 96 },
+      radius: 24,
+      innerRadius: 10.5,
+      width: 15,
+      rotationY: 0,
+      armAnglesRad: [Math.PI, Math.PI * 0.5, -Math.PI * 0.5],
+      progress: 0.35,
+    },
+    {
+      id: 'town_finish_merge',
+      kind: 't_junction',
+      center: { x: -34, y: 16.0, z: -50 },
+      radius: 13,
+      width: 15,
+      rotationY: -Math.PI * 0.5,
+      armAnglesRad: [0, Math.PI * 0.5, -0.78],
+      progress: 0.9,
+    },
+  ];
+  const { samples, segments } = compileTrackRibbons(ribbons, 2.0, junctions, DEFAULT_ROAD_THICKNESS);
   const cp1 = findClosestSample(samples, 'town_r2', 0.62);
   const cp2 = findClosestSample(samples, 'town_r2', 0.86);
 
@@ -221,32 +253,11 @@ function createMiniTownMap(): TrackDefinition {
     difficulty: 'Easy',
     sizeCategory: 'small',
     fallLimitY: -22,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     ribbons,
     samples,
     segments,
-    junctions: [
-      {
-        id: 'town_roundabout',
-        kind: 'roundabout',
-        center: { x: 0, y: 12, z: 96 },
-        radius: 24,
-        innerRadius: 10.5,
-        width: 15,
-        rotationY: 0,
-        armAnglesRad: [Math.PI, Math.PI * 0.5, -Math.PI * 0.5],
-        progress: 0.35,
-      },
-      {
-        id: 'town_finish_merge',
-        kind: 't_junction',
-        center: { x: -34, y: 16.0, z: -50 },
-        radius: 13,
-        width: 15,
-        rotationY: -Math.PI * 0.5,
-        armAnglesRad: [0, Math.PI * 0.5, -0.78],
-        progress: 0.9,
-      },
-    ],
+    junctions,
     checkpoints: [checkpointFromSample(1, cp1), checkpointFromSample(2, cp2)],
     powerUpSpawns: [
       { x: 0, y: 13.4, z: 114 },
@@ -307,7 +318,19 @@ function createCandyChaosMap(): TrackDefinition {
     },
   ];
 
-  const { samples, segments } = compileTrackRibbons(ribbons, 2.0);
+  const junctions: TrackJunctionDef[] = [
+    {
+      id: 'candy_split',
+      kind: 'y_split',
+      center: { x: 22, y: 14.5, z: 66 },
+      radius: 12,
+      width: 14,
+      rotationY: -0.2,
+      armAnglesRad: [Math.PI, -0.5, 2.6],
+      progress: 0.16,
+    },
+  ];
+  const { samples, segments } = compileTrackRibbons(ribbons, 2.0, junctions, DEFAULT_ROAD_THICKNESS);
   const cp1 = findClosestSample(samples, 'candy_r1', 0.25);
   const cp2 = findClosestSample(samples, 'candy_r2', 0.72);
 
@@ -319,21 +342,11 @@ function createCandyChaosMap(): TrackDefinition {
     difficulty: 'Medium',
     sizeCategory: 'small',
     fallLimitY: -22,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     ribbons,
     samples,
     segments,
-    junctions: [
-      {
-        id: 'candy_split',
-        kind: 'y_split',
-        center: { x: 22, y: 14.5, z: 66 },
-        radius: 12,
-        width: 14,
-        rotationY: -0.2,
-        armAnglesRad: [Math.PI, -0.5, 2.6],
-        progress: 0.16,
-      },
-    ],
+    junctions,
     holes: [
       { id: 'candy_donut_hole_1', center: { x: -78.2, y: 15.8, z: 0 }, radius: 2.2 },
       { id: 'candy_donut_hole_2', center: { x: -24, y: 17.0, z: -79.4 }, radius: 2.1 },
@@ -413,7 +426,29 @@ function createPirateBayMap(): TrackDefinition {
     },
   ];
 
-  const { samples, segments } = compileTrackRibbons(ribbons, 2.0);
+  const junctions: TrackJunctionDef[] = [
+    {
+      id: 'pirate_split',
+      kind: 'y_split',
+      center: { x: 52, y: 16.2, z: 102 },
+      radius: 13,
+      width: 14,
+      rotationY: 0.85,
+      armAnglesRad: [-2.4, 0.36, 1.3],
+      progress: 0.34,
+    },
+    {
+      id: 'pirate_merge',
+      kind: 'y_merge',
+      center: { x: 96, y: 18.2, z: -2 },
+      radius: 12.5,
+      width: 14,
+      rotationY: -2.4,
+      armAnglesRad: [-2.4, 0.5, -0.5],
+      progress: 0.7,
+    },
+  ];
+  const { samples, segments } = compileTrackRibbons(ribbons, 2.0, junctions, DEFAULT_ROAD_THICKNESS);
   const cp1 = findClosestSample(samples, 'pirate_r2', 0.48);
   const cp2 = findClosestSample(samples, 'pirate_r3', 0.84);
 
@@ -425,31 +460,11 @@ function createPirateBayMap(): TrackDefinition {
     difficulty: 'Medium',
     sizeCategory: 'medium',
     fallLimitY: -22,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     ribbons,
     samples,
     segments,
-    junctions: [
-      {
-        id: 'pirate_split',
-        kind: 'y_split',
-        center: { x: 52, y: 16.2, z: 102 },
-        radius: 13,
-        width: 14,
-        rotationY: 0.85,
-        armAnglesRad: [-2.4, 0.36, 1.3],
-        progress: 0.34,
-      },
-      {
-        id: 'pirate_merge',
-        kind: 'y_merge',
-        center: { x: 96, y: 18.2, z: -2 },
-        radius: 12.5,
-        width: 14,
-        rotationY: -2.4,
-        armAnglesRad: [-2.4, 0.5, -0.5],
-        progress: 0.7,
-      },
-    ],
+    junctions,
     tiltingBridges: [
       {
         id: 'pirate_seesaw',
@@ -532,7 +547,19 @@ function createFrostyPeaksMap(): TrackDefinition {
     },
   ];
 
-  const { samples, segments } = compileTrackRibbons(ribbons, 2.0);
+  const junctions: TrackJunctionDef[] = [
+    {
+      id: 'frost_split',
+      kind: 'y_split',
+      center: { x: -34, y: 20.6, z: 132 },
+      radius: 13,
+      width: 14.5,
+      rotationY: -1.85,
+      armAnglesRad: [0.85, -1.8, -3.0],
+      progress: 0.34,
+    },
+  ];
+  const { samples, segments } = compileTrackRibbons(ribbons, 2.0, junctions, DEFAULT_ROAD_THICKNESS);
   const cp1 = findClosestSample(samples, 'frost_r2', 0.48);
   const cp2 = findClosestSample(samples, 'frost_r3', 0.84);
 
@@ -544,21 +571,11 @@ function createFrostyPeaksMap(): TrackDefinition {
     difficulty: 'Hard',
     sizeCategory: 'medium',
     fallLimitY: -22,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     ribbons,
     samples,
     segments,
-    junctions: [
-      {
-        id: 'frost_split',
-        kind: 'y_split',
-        center: { x: -34, y: 20.6, z: 132 },
-        radius: 13,
-        width: 14.5,
-        rotationY: -1.85,
-        armAnglesRad: [0.85, -1.8, -3.0],
-        progress: 0.34,
-      },
-    ],
+    junctions,
     checkpoints: [checkpointFromSample(1, cp1), checkpointFromSample(2, cp2)],
     powerUpSpawns: [
       { x: 0, y: 20.5, z: 106 },
@@ -618,7 +635,19 @@ function createLavaFactoryMap(): TrackDefinition {
     },
   ];
 
-  const { samples, segments } = compileTrackRibbons(ribbons, 2.0);
+  const junctions: TrackJunctionDef[] = [
+    {
+      id: 'lava_4way_cross',
+      kind: 'cross',
+      center: { x: 0, y: 15, z: 100 },
+      radius: 17,
+      width: 15,
+      rotationY: 0,
+      armAnglesRad: [0, Math.PI * 0.5, Math.PI, -Math.PI * 0.5],
+      progress: 0.25,
+    },
+  ];
+  const { samples, segments } = compileTrackRibbons(ribbons, 2.0, junctions, DEFAULT_ROAD_THICKNESS);
   const cp1 = findClosestSample(samples, 'lava_r1', 0.38);
   const cp2 = findClosestSample(samples, 'lava_r2', 0.78);
 
@@ -630,21 +659,11 @@ function createLavaFactoryMap(): TrackDefinition {
     difficulty: 'Hard',
     sizeCategory: 'medium',
     fallLimitY: -22,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     ribbons,
     samples,
     segments,
-    junctions: [
-      {
-        id: 'lava_4way_cross',
-        kind: 'cross',
-        center: { x: 0, y: 15, z: 100 },
-        radius: 17,
-        width: 15,
-        rotationY: 0,
-        armAnglesRad: [0, Math.PI * 0.5, Math.PI, -Math.PI * 0.5],
-        progress: 0.25,
-      },
-    ],
+    junctions,
     tiltingBridges: [
       {
         id: 'lava_tilt_gantry',
@@ -736,7 +755,29 @@ function createNeonHighwayMap(): TrackDefinition {
     },
   ];
 
-  const { samples, segments } = compileTrackRibbons(ribbons, 2.0);
+  const junctions: TrackJunctionDef[] = [
+    {
+      id: 'neon_split',
+      kind: 'y_split',
+      center: { x: 64, y: 19.5, z: 130 },
+      radius: 14,
+      width: 15,
+      rotationY: 1.15,
+      armAnglesRad: [-2.3, 1.4, 2.55],
+      progress: 0.28,
+    },
+    {
+      id: 'neon_merge',
+      kind: 'y_merge',
+      center: { x: 160, y: 23.2, z: -26 },
+      radius: 14,
+      width: 15,
+      rotationY: -2.4,
+      armAnglesRad: [-2.4, 0.35, -0.75],
+      progress: 0.6,
+    },
+  ];
+  const { samples, segments } = compileTrackRibbons(ribbons, 2.0, junctions, DEFAULT_ROAD_THICKNESS);
   const cp1 = findClosestSample(samples, 'neon_r2', 0.44);
   const cp2 = findClosestSample(samples, 'neon_r3', 0.74);
   const cp3 = findClosestSample(samples, 'neon_r3', 0.9);
@@ -749,31 +790,11 @@ function createNeonHighwayMap(): TrackDefinition {
     difficulty: 'Medium',
     sizeCategory: 'large',
     fallLimitY: -25,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     ribbons,
     samples,
     segments,
-    junctions: [
-      {
-        id: 'neon_split',
-        kind: 'y_split',
-        center: { x: 64, y: 19.5, z: 130 },
-        radius: 14,
-        width: 15,
-        rotationY: 1.15,
-        armAnglesRad: [-2.3, 1.4, 2.55],
-        progress: 0.28,
-      },
-      {
-        id: 'neon_merge',
-        kind: 'y_merge',
-        center: { x: 160, y: 23.2, z: -26 },
-        radius: 14,
-        width: 15,
-        rotationY: -2.4,
-        armAnglesRad: [-2.4, 0.35, -0.75],
-        progress: 0.6,
-      },
-    ],
+    junctions,
     checkpoints: [
       checkpointFromSample(1, cp1),
       checkpointFromSample(2, cp2),
@@ -841,7 +862,7 @@ function createToyRoomMap(): TrackDefinition {
     },
   ];
 
-  const { samples, segments } = compileTrackRibbons(ribbons, 2.0);
+  const { samples, segments } = compileTrackRibbons(ribbons, 2.0, [], DEFAULT_ROAD_THICKNESS);
   const cp1 = findClosestSample(samples, 'toy_r1', 0.28);
   const cp2 = findClosestSample(samples, 'toy_r2', 0.54);
   const cp3 = findClosestSample(samples, 'toy_r3', 0.85);
@@ -854,6 +875,7 @@ function createToyRoomMap(): TrackDefinition {
     difficulty: 'Medium',
     sizeCategory: 'large',
     fallLimitY: -25,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     ribbons,
     samples,
     segments,
@@ -933,7 +955,20 @@ function createCosmicChaosMap(): TrackDefinition {
     },
   ];
 
-  const { samples, segments } = compileTrackRibbons(ribbons, 2.0);
+  const junctions: TrackJunctionDef[] = [
+    {
+      id: 'cosmic_hub_roundabout',
+      kind: 'roundabout',
+      center: { x: 0, y: 20, z: 112 },
+      radius: 30,
+      innerRadius: 13.5,
+      width: 15,
+      rotationY: 0,
+      armAnglesRad: [Math.PI, Math.PI * 0.5, -Math.PI * 0.5],
+      progress: 0.3,
+    },
+  ];
+  const { samples, segments } = compileTrackRibbons(ribbons, 2.0, junctions, DEFAULT_ROAD_THICKNESS);
   const cp1 = findClosestSample(samples, 'space_r2', 0.42);
   const cp2 = findClosestSample(samples, 'space_r2', 0.64);
   const cp3 = findClosestSample(samples, 'space_r3', 0.84);
@@ -946,22 +981,11 @@ function createCosmicChaosMap(): TrackDefinition {
     difficulty: 'Wild',
     sizeCategory: 'large',
     fallLimitY: -28,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     ribbons,
     samples,
     segments,
-    junctions: [
-      {
-        id: 'cosmic_hub_roundabout',
-        kind: 'roundabout',
-        center: { x: 0, y: 20, z: 112 },
-        radius: 30,
-        innerRadius: 13.5,
-        width: 15,
-        rotationY: 0,
-        armAnglesRad: [Math.PI, Math.PI * 0.5, -Math.PI * 0.5],
-        progress: 0.3,
-      },
-    ],
+    junctions,
     tiltingBridges: [
       {
         id: 'cosmic_tilt_beam',
@@ -1040,7 +1064,7 @@ function createDrivingTestArena(): TrackDefinition {
     },
   ];
 
-  const { samples, segments } = compileTrackRibbons(ribbons, 2.0);
+  const { samples, segments } = compileTrackRibbons(ribbons, 2.0, [], DEFAULT_ROAD_THICKNESS);
   const cp1Sample = findClosestSample(samples, 'arena_main', 0.34);
   const cp2Sample = findClosestSample(samples, 'arena_main', 0.72);
 
@@ -1052,6 +1076,7 @@ function createDrivingTestArena(): TrackDefinition {
     sizeCategory: 'medium',
     difficulty: 'Easy',
     fallLimitY: -10,
+    roadThickness: DEFAULT_ROAD_THICKNESS,
     isDevOnly: true,
     ribbons,
     samples,

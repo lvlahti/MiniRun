@@ -9,12 +9,22 @@ export type SegmentKind =
   | 'shortcut'
   | 'finish';
 
+export const DEFAULT_ROAD_THICKNESS = 0.6;
+export const MIN_ROAD_THICKNESS = 0.25;
+export const MAX_ROAD_THICKNESS = 2.5;
+
+export function clampRoadThickness(v?: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return DEFAULT_ROAD_THICKNESS;
+  return Math.max(MIN_ROAD_THICKNESS, Math.min(MAX_ROAD_THICKNESS, v));
+}
+
 export interface TrackControlPoint {
   x: number;
   y: number;
   z: number;
   width: number;
   bankAngle?: number;
+  roadThickness?: number;
   kind?: SegmentKind;
   guardRails?: boolean;
   isProtected?: boolean;
@@ -23,6 +33,7 @@ export interface TrackControlPoint {
 export interface TrackRibbon {
   id: string;
   points: TrackControlPoint[];
+  roadThickness?: number;
   isAlternate?: boolean;
   progressStart: number;
   progressEnd: number;
@@ -37,9 +48,15 @@ export interface TrackSample {
   normal: Vec3;
   width: number;
   bankAngle: number;
+  roadThickness?: number;
   kind: SegmentKind;
   guardRails: boolean;
   isProtected: boolean;
+  suppressLeftCurb?: boolean;
+  suppressRightCurb?: boolean;
+  suppressStartCap?: boolean;
+  suppressEndCap?: boolean;
+  inJunctionMask?: boolean;
   sectionIndex: number;
   progress: number;
   arcLength: number;
@@ -191,8 +208,48 @@ export interface TrackJunctionDef {
   innerRadius?: number;
   rotationY: number;
   width: number;
+  roadThickness?: number;
   armAnglesRad?: number[];
   progress?: number;
+}
+
+export interface RoadConnector {
+  id: string;
+  ownerId: string;
+  role: 'entry' | 'exit' | 'branch' | 'side';
+  position: Vec3;
+  yaw: number;
+  normal: Vec3;
+  slopeY: number;
+  width: number;
+  bankAngle: number;
+  connectorType: 'road' | 'junction' | 'start' | 'finish' | 'ramp';
+}
+
+export interface RoadConnectionEdge {
+  fromOwnerId: string;
+  toOwnerId: string;
+  fromConnectorId: string;
+  toConnectorId: string;
+  gapMeters: number;
+  elevationDiffMeters: number;
+  isBridgeOverpass: boolean;
+}
+
+export interface RoadValidationIssue {
+  severity: 'error' | 'warning';
+  code: string;
+  message: string;
+  pieceId?: string;
+  position?: Vec3;
+}
+
+export interface RoadNetworkSummary {
+  nodeCount: number;
+  edgeCount: number;
+  suppressedCaps: number;
+  suppressedCurbSamples: number;
+  overpassCrossings: number;
 }
 
 export interface TrackHoleDef {
@@ -227,6 +284,7 @@ export interface TrackDefinition {
   routeLengthMeters?: number;
   estimatedDurationSec?: number;
   fallLimitY: number;
+  roadThickness?: number;
   isDevOnly?: boolean;
   ribbons?: TrackRibbon[];
   samples?: TrackSample[];
