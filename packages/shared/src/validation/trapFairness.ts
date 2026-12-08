@@ -11,6 +11,12 @@ import {
   Vec3,
 } from '../types/game.js';
 
+export function normalizeRotationY(rad: number): number {
+  if (!Number.isFinite(rad)) return 0;
+  const twoPi = Math.PI * 2;
+  return ((rad % twoPi) + twoPi) % twoPi;
+}
+
 export interface FairnessValidationResult {
   valid: boolean;
   reason?: string;
@@ -86,7 +92,11 @@ export function validateTrapPlacement(params: {
     return { valid: false, reason: 'Unknown trap type.', code: 'TRAP_DISABLED' };
   }
 
-  if (!settings.enabledTraps.includes(trapId)) {
+  if (
+    !settings.enabledTraps.includes(trapId) ||
+    (def.lethality === 'deadly' && settings.enableDeadlyTraps === false) ||
+    (def.lethality === 'disruption' && settings.enableDisruptionTraps === false)
+  ) {
     return {
       valid: false,
       reason: `${def.name} is disabled in room settings.`,

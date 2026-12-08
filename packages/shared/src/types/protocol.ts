@@ -7,6 +7,7 @@ import {
   GadgetInstance,
   GamePhase,
   InputFrame,
+  MapRecordCategory,
   MatchResultData,
   PlayerInfo,
   PowerUpBoxState,
@@ -19,6 +20,7 @@ import {
   Vec3,
   VehicleCustomization,
   VehicleNetState,
+  WeatherKind,
 } from '../types/game.js';
 import { TrackDefinition } from '../track/types.js';
 
@@ -56,6 +58,10 @@ export interface RoomFullState {
   undoStackCount: number;
   redoStackCount: number;
   chat: ChatMessage[];
+  activeWeather?: WeatherKind;
+  weatherTractionMul?: number;
+  weatherBrakeMul?: number;
+  mapVersion?: number;
 }
 
 export interface TrapEventNotification {
@@ -171,6 +177,8 @@ export interface ClientToServerEvents {
 
   'room:updateCustomization': (customization: VehicleCustomization) => void;
 
+  'room:updateName': (playerName: string) => void;
+
   'room:kickPlayer': (targetPlayerId: string) => void;
 
   'room:mutePlayer': (targetPlayerId: string) => void;
@@ -269,5 +277,12 @@ export interface ServerToClientEvents {
   'match:results': (results: MatchResultData) => void;
   'chat:message': (msg: ChatMessage) => void;
   'chat:emoji': (payload: { playerId: string; playerName: string; emoji: string }) => void;
+  'record:newPb': (payload: {
+    mapId: string;
+    mapName: string;
+    timeMs: number;
+    category: MapRecordCategory;
+    isSessionOnly: boolean;
+  }) => void;
   'error:toast': (message: string) => void;
 }

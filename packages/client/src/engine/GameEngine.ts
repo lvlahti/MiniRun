@@ -7,6 +7,7 @@ import {
   GadgetId,
   GadgetInstance,
   InputFrame,
+  LIGHT_HEADLIGHTS,
   MatchResultData,
   POWERUP_REGISTRY,
   PowerUpBoxState,
@@ -19,10 +20,12 @@ import {
   TrapId,
   TrapInstance,
   VehicleCustomization,
+  VehicleLifeState,
   VehicleModelId,
   VehicleNetState,
   VehiclePhysicsConfig,
   VehicleSimContext,
+  WeatherKind,
   WorldSnapshot,
   activateVehiclePowerUp,
   clamp,
@@ -32,7 +35,9 @@ import {
   createTrapRuntimeState,
   getMapById,
   lerp,
+  normalizeRotationY,
   queryTrackSurface,
+  resolveWeatherPhysics,
   stepGadgetsAndApplyEffects,
   stepTrapsAndResolveHits,
   stepVehiclePhysics,
@@ -42,13 +47,14 @@ import {
 } from '@rouzrun/shared';
 import { AudioManager } from '../audio/AudioManager.js';
 import { CameraController, SpectatorMode } from '../graphics/CameraController.js';
-import { NameplateRenderTarget, NameplateSystem } from '../graphics/NameplateSystem.js';
+import { DestructionEffectSystem } from '../graphics/DestructionEffectSystem.js';
 import {
   GadgetVisualRig,
   createGadgetVisual,
   setGadgetGhostValidity,
   updateGadgetVisualAnimation,
 } from '../graphics/GadgetMeshFactory.js';
+import { LobbyShowroom } from '../graphics/LobbyShowroom.js';
 import { ParticleSystem } from '../graphics/ParticleSystem.js';
 import { PhysicsDebugRenderer } from '../graphics/PhysicsDebugRenderer.js';
 import { SkyEnvironment } from '../graphics/SkyEnvironment.js';
@@ -61,7 +67,8 @@ import {
   setTrapGhostValidity,
   updateTrapVisualAnimation,
 } from '../graphics/TrapMeshFactory.js';
-import { VehicleRig, createVehicleMesh } from '../graphics/VehicleMeshFactory.js';
+import { VehicleRig, createVehicleMesh, syncVehiclePlateAndLights } from '../graphics/VehicleMeshFactory.js';
+import { WeatherSystem } from '../graphics/WeatherSystem.js';
 import { attachOrUpdateVehicleFlag } from '../graphics/FlagClothSystem.js';
 import { InputManager } from '../input/InputManager.js';
 import { ClientSyncController } from '../network/ClientSyncController.js';
@@ -94,7 +101,9 @@ export class GameEngine {
   readonly camCtrl = new CameraController();
   readonly sync = new ClientSyncController();
   readonly debugRenderer = new PhysicsDebugRenderer();
-  readonly nameplates: NameplateSystem;
+  readonly weatherSystem = new WeatherSystem();
+  readonly destructionFx = new DestructionEffectSystem();
+  readonly lobbyShowroom = new LobbyShowroom();
 
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -121,6 +130,7 @@ export class GameEngine {
   private ghostValid = false;
   private ghostPos = new THREE.Vector3();
   private ghostRotY = 0;
+  ghostSnapDeg: 0 | 15 | 45 = 0;
   private selectedOwnedTrapId: string | null = null;
   private selectedOwnedGadgetId: string | null = null;
   private hoveredEraseTarget: {
@@ -132,6 +142,8 @@ export class GameEngine {
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private isDraggingCam = false;
+  private pointerDownX = 0;
+  private pointerDownY = 0;
   private dragButton = -1;
   private lastMouseX = 0;
   private lastMouseY = 0;
@@ -191,6 +203,9 @@ export class GameEngine {
   private practiceCountdown = 0;
   onPracticeFinish?: (timeMs: number) => void;
   onBuildValidityChange?: (valid: boolean, reason?: string) => void;
+  onGhostRotationChange?: (deg: number) => void;
+  onLobbyInspectChange?: (playerId: string | null) => void;
+  onWeatherChange?: (weather: WeatherKind, tractionMul: number) => void;
   onEraserHoverChange?: (
     target: { kind: 'trap' | 'gadget'; id: string; name: string; ownerName: string } | null
   ) => void;
@@ -212,6 +227,13 @@ export class GameEngine {
 
   private latestSnapshot: WorldSnapshot | null = null;
   private localCustomization: VehicleCustomization;
+  private localDisplayName = 'Player';
+  activeWeather: WeatherKind = 'sunny';
+  weatherIntensity = 0.75;
+  dynamicLightingEnabled = true;
+  shadowsEnabled = true;
+  explosionEffectsEnabled = true;
+  private lastLifeStateMap = new Map<string, VehicleLifeState>();
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -261,7 +283,9 @@ export class GameEngine {
     this.scene.add(this.podiumGroup);
     this.scene.add(this.editorOverlayGroup);
     this.scene.add(this.debugRenderer.group);
-    this.nameplates = new NameplateSystem(this.scene);
+    this.scene.add(this.weatherSystem.group);
+    this.scene.add(this.destructionFx.group);
+    this.scene.add(this.lobbyShowroom.group);
 
     this.applyQuality('high');
     this.setupMouseEvents(canvas);
@@ -283,27 +307,99 @@ export class GameEngine {
       this.renderer.shadowMap.enabled = false;
     } else if (q === 'medium') {
       this.renderer.setPixelRatio(Math.min(dpr, 1.35));
-      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.enabled = this.shadowsEnabled;
       this.sunLight.shadow.mapSize.set(1024, 1024);
     } else if (q === 'high') {
       this.renderer.setPixelRatio(Math.min(dpr, 1.75));
-      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.enabled = this.shadowsEnabled;
       this.sunLight.shadow.mapSize.set(2048, 2048);
     } else {
       this.renderer.setPixelRatio(Math.min(dpr, 2));
-      this.renderer.shadowMap.enabled = true;
+      this.renderer.shadowMap.enabled = this.shadowsEnabled;
       this.sunLight.shadow.mapSize.set(2048, 2048);
     }
     this.skyEnv.applyTheme(this.currentTrack?.theme ?? 'sky_islands', this.scene, q === 'low');
+    this.weatherSystem.applyWeather(this.activeWeather, this.weatherIntensity, this.scene, {
+      hemi: this.hemiLight,
+      sun: this.sunLight,
+    });
+  }
+
+  setLocalDisplayName(name: string): void {
+    this.localDisplayName = (name || 'Player').trim() || 'Player';
+    if (this.showcaseRig) {
+      syncVehiclePlateAndLights(
+        this.showcaseRig,
+        this.localDisplayName,
+        LIGHT_HEADLIGHTS,
+        this.totalTimeSec,
+        true,
+        false
+      );
+    }
+  }
+
+  applyGraphicsPrefs(prefs: {
+    weatherParticles?: boolean;
+    dynamicLighting?: boolean;
+    shadows?: boolean;
+    explosionEffects?: boolean;
+    reducedMotion?: boolean;
+  }): void {
+    if (typeof prefs.weatherParticles === 'boolean') {
+      this.weatherSystem.particlesEnabled = prefs.weatherParticles;
+    }
+    if (typeof prefs.dynamicLighting === 'boolean') {
+      this.dynamicLightingEnabled = prefs.dynamicLighting;
+    }
+    if (typeof prefs.shadows === 'boolean') {
+      this.shadowsEnabled = prefs.shadows;
+      this.renderer.shadowMap.enabled = prefs.shadows && this.quality !== 'low';
+    }
+    if (typeof prefs.explosionEffects === 'boolean') {
+      this.explosionEffectsEnabled = prefs.explosionEffects;
+      this.destructionFx.enabled = prefs.explosionEffects;
+    }
+    if (typeof prefs.reducedMotion === 'boolean') {
+      this.weatherSystem.reducedMotion = prefs.reducedMotion;
+    }
+  }
+
+  applyWeatherState(
+    weather: WeatherKind,
+    intensity = this.weatherIntensity,
+    physicsEnabled = true
+  ): void {
+    this.activeWeather = weather;
+    this.weatherIntensity = clamp(intensity, 0, 1);
+    const theme = this.currentTrack?.theme ?? 'sky_islands';
+    this.skyEnv.applyTheme(theme, this.scene, this.quality === 'low');
+    this.skyEnv.applyWeatherTint(weather);
+    this.weatherSystem.applyWeather(weather, this.weatherIntensity, this.scene, {
+      hemi: this.hemiLight,
+      sun: this.sunLight,
+    });
+    this.audio.setWeatherAmbience(weather);
+    const eff = resolveWeatherPhysics(weather, physicsEnabled);
+    this.onWeatherChange?.(weather, eff.tractionMul);
   }
 
   private setupMouseEvents(canvas: HTMLCanvasElement): void {
     canvas.addEventListener('contextmenu', (e) => {
-      if (this.mode === 'building' || this.mode === 'practice_build') e.preventDefault();
+      if (this.mode === 'building' || this.mode === 'practice_build' || this.mode === 'lobby') e.preventDefault();
     });
 
     canvas.addEventListener('pointerdown', (e) => {
       this.audio.unlock();
+      this.pointerDownX = e.clientX;
+      this.pointerDownY = e.clientY;
+      if (this.mode === 'lobby') {
+        this.lastMouseX = e.clientX;
+        this.lastMouseY = e.clientY;
+        this.dragButton = e.button;
+        this.isDraggingCam = true;
+        return;
+      }
       if (this.mode === 'racing' && this.camCtrl.mode === 'spectator') {
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
@@ -338,7 +434,9 @@ export class GameEngine {
         const dy = e.clientY - this.lastMouseY;
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
-        if (this.camCtrl.mode === 'spectator') {
+        if (this.mode === 'lobby') {
+          this.lobbyShowroom.rotateOrbit(dx, dy);
+        } else if (this.camCtrl.mode === 'spectator') {
           this.camCtrl.rotateSpectatorLook(dx, dy);
         } else if (this.mode === 'building' || this.mode === 'practice_build') {
           if (this.dragButton === 2) {
@@ -350,7 +448,14 @@ export class GameEngine {
       }
     });
 
-    window.addEventListener('pointerup', () => {
+    window.addEventListener('pointerup', (e) => {
+      if (this.mode === 'lobby' && this.isDraggingCam && this.dragButton === 0) {
+        const moveDist = Math.hypot(e.clientX - this.pointerDownX, e.clientY - this.pointerDownY);
+        if (moveDist < 6) {
+          const hitPid = this.lobbyShowroom.handleClick(this.pointerNdc.x, this.pointerNdc.y, this.camera);
+          this.onLobbyInspectChange?.(hitPid);
+        }
+      }
       this.isDraggingCam = false;
       this.dragButton = -1;
     });
@@ -358,7 +463,10 @@ export class GameEngine {
     canvas.addEventListener(
       'wheel',
       (e) => {
-        if (this.mode === 'building' || this.mode === 'practice_build') {
+        if (this.mode === 'lobby') {
+          e.preventDefault();
+          this.lobbyShowroom.zoomOrbit(e.deltaY);
+        } else if (this.mode === 'building' || this.mode === 'practice_build') {
           e.preventDefault();
           this.camCtrl.zoomBuilding(e.deltaY);
         } else if (
@@ -382,10 +490,13 @@ export class GameEngine {
     this.mode = 'menu';
     this.input.gameplayActive = false;
     this.input.buildingActive = false;
+    this.lobbyShowroom.group.visible = false;
     this.clearRaceEntities();
     this.trackRenderer.clear();
     this.podiumGroup.clear();
-    this.skyEnv.applyTheme('sky_islands', this.scene, this.quality === 'low');
+    this.currentTrack = getMapById('sky_islands');
+    this.applyWeatherState('sunny', 0.5, false);
+    this.audio.setMusicPhase('menu');
 
     this.showcaseGroup.clear();
     // Lush rounded floating showcase island
@@ -427,6 +538,14 @@ export class GameEngine {
     this.sunLight.target.position.set(0, 0, 0);
 
     this.showcaseRig = createVehicleMesh(custom);
+    syncVehiclePlateAndLights(
+      this.showcaseRig,
+      this.localDisplayName,
+      LIGHT_HEADLIGHTS,
+      this.totalTimeSec,
+      true,
+      false
+    );
     this.showcaseGroup.add(this.showcaseRig.root);
     this.camCtrl.mode = 'garage';
   }
@@ -436,13 +555,30 @@ export class GameEngine {
     if (this.mode !== 'menu' && this.mode !== 'garage') return;
     if (this.showcaseRig) this.showcaseGroup.remove(this.showcaseRig.root);
     this.showcaseRig = createVehicleMesh(custom);
+    syncVehiclePlateAndLights(
+      this.showcaseRig,
+      this.localDisplayName,
+      LIGHT_HEADLIGHTS,
+      this.totalTimeSec,
+      true,
+      false
+    );
     this.showcaseGroup.add(this.showcaseRig.root);
   }
 
-  setTrack(track: TrackDefinition): void {
+  setTrack(track: TrackDefinition, weatherOverride?: WeatherKind): void {
     this.currentTrack = track;
-    this.skyEnv.applyTheme(track.theme, this.scene, this.quality === 'low');
     this.trackRenderer.buildTrack(track);
+    const w =
+      weatherOverride ??
+      this.roomState?.activeWeather ??
+      this.roomState?.settings.weather ??
+      this.practiceSettings.weather ??
+      'sunny';
+    const intensity = this.roomState?.settings.weatherIntensity ?? this.practiceSettings.weatherIntensity ?? 0.75;
+    const physicsOn = this.roomState?.settings.weatherPhysicsEnabled ?? this.practiceSettings.weatherPhysicsEnabled ?? true;
+    this.applyWeatherState(w, intensity, physicsOn);
+    this.audio.setMapMusic(track.id);
   }
 
   enterEditorScene(
@@ -513,25 +649,38 @@ export class GameEngine {
     this.input.buildingActive = false;
     this.showcaseGroup.clear();
     this.podiumGroup.clear();
-    this.setTrack(room.track);
+    this.trackRenderer.clear();
     this.clearRaceEntities();
 
-    // Show all connected players' vehicles lined up on the starting grid!
-    let slot = 0;
-    for (const p of room.players) {
-      if (p.isSpectator) continue;
-      const ctx = createInitialVehicleContext(p.id, slot++, room.track, p.customization);
-      const rig = createVehicleMesh(p.customization);
-      rig.root.position.set(ctx.state.position.x, ctx.state.position.y, ctx.state.position.z);
-      rig.root.rotation.y = ctx.state.yaw;
-      this.vehicleRigs.set(p.id, rig);
-      this.scene.add(rig.root);
-    }
+    const mapTrack = getMapById(room.settings.mapId);
+    this.currentTrack = room.track ?? mapTrack;
+    const w = room.activeWeather ?? room.settings.weather ?? 'sunny';
+    this.applyWeatherState(w, room.settings.weatherIntensity ?? 0.75, room.settings.weatherPhysicsEnabled ?? true);
+    this.audio.setMapMusic(this.currentTrack.id);
+    this.audio.setMusicPhase('lobby');
 
-    const firstSeg = room.track.segments[0];
-    this.camCtrl.mode = 'building';
-    this.camCtrl.focusBuildingOn(firstSeg.start.x, firstSeg.start.y + 1, firstSeg.start.z + 14);
-    this.camCtrl.buildZoom = 26;
+    this.lobbyShowroom.group.visible = true;
+    this.lobbyShowroom.syncPlayers(room.players, this.net.playerId);
+    this.sunLight.position.set(18, 34, 22);
+    this.sunLight.target.position.set(0, 0, 0);
+  }
+
+  syncLobbyRoom(room: RoomFullState): void {
+    this.roomState = room;
+    if (this.mode !== 'lobby') return;
+    const w = room.activeWeather ?? room.settings.weather ?? 'sunny';
+    if (w !== this.activeWeather) {
+      this.applyWeatherState(w, room.settings.weatherIntensity ?? 0.75, room.settings.weatherPhysicsEnabled ?? true);
+    }
+    this.lobbyShowroom.syncPlayers(room.players, this.net.playerId);
+  }
+
+  resetLobbyCamera(): void {
+    this.lobbyShowroom.inspectPlayer(null);
+    this.lobbyShowroom.orbitYaw = 0.35;
+    this.lobbyShowroom.orbitPitch = 0.28;
+    this.lobbyShowroom.orbitZoom = 15.5;
+    this.onLobbyInspectChange?.(null);
   }
 
   enterDraftPhase(room: RoomFullState): void {
@@ -539,9 +688,11 @@ export class GameEngine {
     this.mode = 'drafting';
     this.input.gameplayActive = false;
     this.input.buildingActive = false;
+    this.lobbyShowroom.group.visible = false;
     this.showcaseGroup.clear();
     this.podiumGroup.clear();
-    this.setTrack(room.track);
+    this.setTrack(room.track, room.activeWeather);
+    this.audio.setMusicPhase('building');
     this.clearRaceEntities();
     this.syncTrapsList(room.traps, true);
     this.syncGadgetsList(room.gadgets ?? [], true);
@@ -557,9 +708,11 @@ export class GameEngine {
     this.mode = isPractice ? 'practice_build' : 'building';
     this.input.gameplayActive = false;
     this.input.buildingActive = true;
+    this.lobbyShowroom.group.visible = false;
     this.showcaseGroup.clear();
     this.podiumGroup.clear();
-    this.setTrack(room.track);
+    this.setTrack(room.track, isPractice ? this.practiceSettings.weather : room.activeWeather);
+    this.audio.setMusicPhase('building');
 
     // Clear vehicle rigs & rebuild trap + gadget visuals
     for (const r of this.vehicleRigs.values()) this.scene.remove(r.root);
@@ -625,7 +778,31 @@ export class GameEngine {
   }
 
   rotateGhost(dir: number): void {
-    this.ghostRotY += dir * (Math.PI / 4);
+    const stepDeg = this.ghostSnapDeg > 0 ? this.ghostSnapDeg : 5;
+    const rad = (dir * stepDeg * Math.PI) / 180;
+    this.setGhostRotationRad(this.ghostRotY + rad);
+  }
+
+  setGhostRotationRad(rad: number): void {
+    this.ghostRotY = normalizeRotationY(rad);
+    const deg = Math.round(((this.ghostRotY * 180) / Math.PI) % 360);
+    this.onGhostRotationChange?.(deg < 0 ? deg + 360 : deg);
+  }
+
+  setGhostRotationDeg(deg: number): void {
+    const snapped =
+      this.ghostSnapDeg > 0 ? Math.round(deg / this.ghostSnapDeg) * this.ghostSnapDeg : deg;
+    this.setGhostRotationRad((snapped * Math.PI) / 180);
+  }
+
+  getGhostRotationDeg(): number {
+    const deg = Math.round(((this.ghostRotY * 180) / Math.PI) % 360);
+    return deg < 0 ? deg + 360 : deg;
+  }
+
+  toggleGhostSnap(): 0 | 15 | 45 {
+    this.ghostSnapDeg = this.ghostSnapDeg === 0 ? 15 : this.ghostSnapDeg === 15 ? 45 : 0;
+    return this.ghostSnapDeg;
   }
 
   syncTrapsList(traps: TrapInstance[], showGuides: boolean): void {
@@ -924,6 +1101,7 @@ export class GameEngine {
     this.mode = isCountdown ? 'countdown' : 'racing';
     this.input.buildingActive = false;
     this.input.gameplayActive = !isCountdown;
+    this.lobbyShowroom.group.visible = false;
     if (this.ghostRig) {
       this.scene.remove(this.ghostRig.root);
       this.ghostRig = null;
@@ -934,7 +1112,8 @@ export class GameEngine {
     }
     this.clearEraserHighlight();
 
-    this.setTrack(room.track);
+    this.setTrack(room.track, room.activeWeather);
+    this.audio.setMusicPhase(isCountdown ? 'countdown' : 'racing');
     this.syncTrapsList(room.traps, false);
     this.syncGadgetsList(room.gadgets ?? [], false);
     this.gadgetDynMap.clear();
@@ -992,6 +1171,7 @@ export class GameEngine {
     this.mode = 'practice_race';
     this.input.buildingActive = false;
     this.input.gameplayActive = true;
+    this.lobbyShowroom.group.visible = false;
     this.showcaseGroup.clear();
     this.podiumGroup.clear();
     if (this.ghostRig) {
@@ -1004,7 +1184,8 @@ export class GameEngine {
     }
     this.clearEraserHighlight();
 
-    this.setTrack(track);
+    this.setTrack(track, this.practiceSettings.weather);
+    this.audio.setMusicPhase('racing');
     this.syncTrapsList(this.practiceTraps, false);
     this.practiceTrapStates.clear();
     for (const t of this.practiceTraps) {
@@ -1077,6 +1258,13 @@ export class GameEngine {
     }
 
     const s = this.roomState?.settings;
+    const effWeather =
+      this.roomState && snap
+        ? resolveWeatherPhysics(
+            this.roomState.activeWeather ?? s?.weather ?? 'sunny',
+            s?.weatherPhysicsEnabled ?? true
+          )
+        : { tractionMul: 1.0, brakeMul: 1.0 };
     this.sync.ingestSnapshot(
       snap,
       this.net.playerId,
@@ -1090,6 +1278,8 @@ export class GameEngine {
         turboDurationSec: s?.turboDurationSec ?? 3,
         turboRechargeEnabled: s?.turboRechargeEnabled ?? false,
         maxBoostedSpeedKmh: s?.maxBoostedSpeedKmh ?? 100,
+        weatherTractionMul: this.roomState?.weatherTractionMul ?? effWeather.tractionMul,
+        weatherBrakeMul: this.roomState?.weatherBrakeMul ?? effWeather.brakeMul,
         jumpForce: s?.jumpForce ?? 9.2,
         jumpCooldownSec: s?.jumpCooldownSec ?? 0.85,
         respawnPenaltySec: s?.respawnPenaltySec ?? 1.4,
@@ -1157,13 +1347,15 @@ export class GameEngine {
     this.mode = 'podium';
     this.input.gameplayActive = false;
     this.input.buildingActive = false;
+    this.lobbyShowroom.group.visible = false;
     this.audio.stopEngine();
+    this.audio.setMusicPhase('victory');
     this.clearRaceEntities();
     this.trackRenderer.clear();
     this.showcaseGroup.clear();
     this.podiumGroup.clear();
 
-    this.skyEnv.applyTheme('sky_islands', this.scene, this.quality === 'low');
+    this.applyWeatherState('sunny', 0.5, false);
 
     const heights = [2.6, 1.7, 1.1];
     const xOffsets = [0, -4.6, 4.6];
@@ -1181,6 +1373,7 @@ export class GameEngine {
       const rig = createVehicleMesh(player?.customization ?? this.localCustomization);
       rig.root.position.set(xOffsets[idx], heights[idx] + 0.1, 0);
       rig.root.rotation.y = 0.25 * (idx === 1 ? 1 : idx === 2 ? -1 : 0);
+      syncVehiclePlateAndLights(rig, st.playerName, LIGHT_HEADLIGHTS, this.totalTimeSec, false, false);
       this.podiumGroup.add(rig.root);
     });
 
@@ -1208,6 +1401,7 @@ export class GameEngine {
     }
     this.clearEraserHighlight();
     this.particles.clear();
+    this.lastLifeStateMap.clear();
     this.localPredCtx = null;
   }
 
@@ -1314,7 +1508,12 @@ export class GameEngine {
     }
 
     if (this.mode === 'building' || this.mode === 'practice_build') {
+      const rotSpeed = this.input.sampleBuildRotateSpeed();
+      if (rotSpeed !== 0) {
+        this.setGhostRotationRad(this.ghostRotY + rotSpeed * 1.9 * dt);
+      }
       this.updateBuildingGhost(dt);
+      this.weatherSystem.update(dt, this.camera.position, this.totalTimeSec);
       for (const [id, rig] of this.trapRigs.entries()) {
         const t = this.trapDataMap.get(id);
         if (t) {
@@ -1338,9 +1537,10 @@ export class GameEngine {
       return;
     }
 
-    // Lobby mode
+    // Lobby mode (Interactive 3D Showroom)
     if (this.mode === 'lobby') {
-      this.camCtrl.update(this.camera, dt, this.totalTimeSec);
+      this.lobbyShowroom.update(dt, this.totalTimeSec, this.camera, this.quality);
+      this.weatherSystem.update(dt, this.camera.position, this.totalTimeSec);
       return;
     }
 
@@ -1375,6 +1575,10 @@ export class GameEngine {
         const input = this.input.sampleRaceInput();
         this.sync.recordPendingInput(input);
         this.net.sendInput(input);
+        const effWeather = resolveWeatherPhysics(
+          this.roomState?.activeWeather ?? s?.weather ?? 'sunny',
+          s?.weatherPhysicsEnabled ?? true
+        );
         stepVehiclePhysics(this.localPredCtx, input, this.currentTrack, {
           dt: FIXED_DT,
           nitroStrength: s?.nitroStrength ?? 1.0,
@@ -1384,6 +1588,8 @@ export class GameEngine {
           turboDurationSec: s?.turboDurationSec ?? 3,
           turboRechargeEnabled: s?.turboRechargeEnabled ?? false,
           maxBoostedSpeedKmh: s?.maxBoostedSpeedKmh ?? 100,
+          weatherTractionMul: this.roomState?.weatherTractionMul ?? effWeather.tractionMul,
+          weatherBrakeMul: this.roomState?.weatherBrakeMul ?? effWeather.brakeMul,
           jumpForce: s?.jumpForce ?? 9.2,
           jumpCooldownSec: s?.jumpCooldownSec ?? 0.85,
           respawnPenaltySec: s?.respawnPenaltySec ?? 1.4,
@@ -1402,6 +1608,8 @@ export class GameEngine {
     }
 
     this.sync.decayVisualCorrection(dt);
+    this.destructionFx.update(visualDt);
+    this.weatherSystem.update(dt, this.camera.position, this.totalTimeSec);
     const alpha = clamp(this.simAccumulator / FIXED_DT, 0, 1);
 
     // Update all trap & gadget animations
@@ -1446,8 +1654,11 @@ export class GameEngine {
       this.renderLocalScratch = renderLocalState;
 
       const rig = this.vehicleRigs.get(localId);
+      const localName = isPractice
+        ? this.localDisplayName
+        : this.roomState?.players.find((p) => p.id === this.net.playerId)?.name ?? this.localDisplayName;
       if (rig) {
-        this.applyStateToRig(rig, renderLocalState, this.localCustomization, dt);
+        this.applyStateToRig(rig, renderLocalState, this.localCustomization, dt, localName);
       }
 
       camTarget = {
@@ -1496,7 +1707,7 @@ export class GameEngine {
       const rig = this.vehicleRigs.get(pid);
       const player = this.roomState?.players.find((p) => p.id === pid);
       if (rig && player) {
-        this.applyStateToRig(rig, st, player.customization, visualDt);
+        this.applyStateToRig(rig, st, player.customization, visualDt, player.name);
         this.remoteEnginesScratch.push({
           playerId: pid,
           state: st,
@@ -1526,55 +1737,27 @@ export class GameEngine {
     }
 
     // Update camera AFTER interpolated vehicle transforms, then update 3D audio listener
+    this.camCtrl.rearViewActive = this.input.isRearViewActive();
     this.camCtrl.update(this.camera, dt, this.totalTimeSec, camTarget);
     this.camera.getWorldDirection(this.scratchCamFwd);
     this.scratchCamUp.copy(this.camera.up);
     this.audio.updateListener(this.camera.position, this.scratchCamFwd, this.scratchCamUp);
     this.audio.updateRemoteEngines(this.remoteEnginesScratch, this.camera.position);
 
-    // Update 3D player nameplates above racing/countdown vehicles
-    if (this.mode === 'racing' || this.mode === 'countdown' || this.mode === 'practice_race') {
-      const plates: NameplateRenderTarget[] = [];
-      if (renderLocalState) {
-        const me = this.roomState?.players.find((p) => p.id === this.net.playerId);
-        plates.push({
-          playerId: isPractice ? 'local' : this.net.playerId ?? 'local',
-          name: me?.name ?? 'You',
-          color: me?.avatarColor ?? this.localCustomization.primaryColor,
-          position: renderLocalState.position,
-          isLocal: true,
-          isHost: me?.isHost,
-          racePosition: renderLocalState.racePosition,
-          eliminated: renderLocalState.eliminated,
-          finished: renderLocalState.finished,
-        });
-      }
-      for (const [pid, st] of sampledRemotes.entries()) {
-        const player = this.roomState?.players.find((p) => p.id === pid);
-        if (!player) continue;
-        plates.push({
-          playerId: pid,
-          name: player.name,
-          color: player.avatarColor || player.customization.primaryColor,
-          position: st.position,
-          isLocal: false,
-          isHost: player.isHost,
-          racePosition: st.racePosition,
-          eliminated: st.eliminated,
-          finished: st.finished,
-        });
-      }
-      this.nameplates.update(plates, this.camera);
-    } else {
-      this.nameplates.clear();
-    }
-
     const activeMaxSpeedKmh = isPractice
       ? this.practiceSettings.maxSpeedKmh
       : this.roomState?.settings.maxSpeedKmh ?? 80;
 
     // Update optional F3 debug visualizers & telemetry readout
-    this.debugRenderer.update(this.localPredCtx, this.currentTrack);
+    const debugTraps = (isPractice ? this.practiceTraps : this.roomState?.traps ?? []).map((trap) => ({
+      trap,
+      dyn: isPractice ? this.practiceTrapStates.get(trap.id) : this.trapDynMap.get(trap.id),
+    }));
+    const debugGadgets = (isPractice ? this.practiceGadgets : this.roomState?.gadgets ?? []).map((gadget) => ({
+      gadget,
+      dyn: isPractice ? this.practiceGadgetStates.get(gadget.id) : this.gadgetDynMap.get(gadget.id),
+    }));
+    this.debugRenderer.update(this.localPredCtx, this.currentTrack, debugTraps, debugGadgets);
     if (this.onDebugTick) {
       const netTel = this.sync.getTelemetry();
       this.onDebugTick({
@@ -1693,15 +1876,21 @@ export class GameEngine {
       tempOils: this.practiceTempOils,
       jammedTrapIds: jammed,
       elapsedMs: this.practiceElapsedMs,
+      respawnPenaltySec: this.practiceSettings.respawnPenaltySec,
+      unlimitedRespawns: true,
     });
 
     for (const h of hits) {
       this.audio.playTrapHit(h.hitWord);
-      this.particles.emit(h.position, '#fbbf24', 10, 9, 0.85, 0.65);
-      this.particles.spawnComicPopup(h.position, h.hitWord, this.camera);
-      this.camCtrl.triggerShake(0.45, 0.25);
+      this.particles.emit(h.position, h.destroyed ? '#ef4444' : '#fbbf24', 10, 9, 0.85, 0.65);
+      this.particles.spawnComicPopup(h.position, h.hitWord, this.camera, h.destroyed ? '#ef4444' : '#fbbf24');
+      this.camCtrl.triggerShake(h.destroyed ? 0.65 : 0.45, 0.25);
     }
 
+    const effWeather = resolveWeatherPhysics(
+      this.activeWeather,
+      this.practiceSettings.weatherPhysicsEnabled
+    );
     stepVehiclePhysics(this.localPredCtx, input, this.currentTrack, {
       dt: FIXED_DT,
       nitroStrength: this.practiceSettings.nitroStrength,
@@ -1711,6 +1900,8 @@ export class GameEngine {
       turboDurationSec: this.practiceSettings.turboDurationSec,
       turboRechargeEnabled: this.practiceSettings.turboRechargeEnabled,
       maxBoostedSpeedKmh: this.practiceSettings.maxBoostedSpeedKmh,
+      weatherTractionMul: effWeather.tractionMul,
+      weatherBrakeMul: effWeather.brakeMul,
       jumpForce: this.practiceSettings.jumpForce,
       jumpCooldownSec: this.practiceSettings.jumpCooldownSec,
       respawnPenaltySec: this.practiceSettings.respawnPenaltySec,
@@ -1761,6 +1952,10 @@ export class GameEngine {
       } else if (ev.type === 'barrier_hit') {
         this.audio.playCollision(ev.intensity);
         this.camCtrl.triggerShake(0.2 * ev.intensity, 0.14);
+      } else if (ev.type === 'shield_block') {
+        this.audio.playShieldBlock();
+        this.particles.emitRingBurst(ctx.state.position, '#38bdf8', 14, 6.2, 0.55);
+        this.particles.spawnComicPopup(ctx.state.position, 'SHIELDED!', this.camera, '#38bdf8');
       } else if (ev.type === 'fall') {
         if (this.mode === 'practice_race') {
           this.camCtrl.triggerFallCinematic(ctx.state.position);
@@ -1774,8 +1969,21 @@ export class GameEngine {
     rig: VehicleRig,
     st: VehicleNetState,
     custom: VehicleCustomization,
-    dt: number
+    dt: number,
+    playerName: string
   ): void {
+    const isLocalRig = st.playerId === 'local' || st.playerId === this.net.playerId;
+    const prevLife = this.lastLifeStateMap.get(st.playerId);
+    const currLife = st.lifeState ?? (st.respawnTimer > 0 ? 'respawning' : 'active');
+    if (prevLife !== 'destroyed' && currLife === 'destroyed') {
+      this.destructionFx.trigger(st.position, custom.primaryColor, custom.secondaryColor);
+      this.audio.playDestruction();
+      if (isLocalRig) {
+        this.camCtrl.triggerShake(0.55, 0.3);
+      }
+    }
+    this.lastLifeStateMap.set(st.playerId, currLife);
+
     rig.root.position.set(st.position.x, st.position.y, st.position.z);
     // Smooth quaternion orientation instead of raw Euler snapping
     this.scratchEuler.set(0, st.yaw, 0, 'YXZ');
@@ -1799,7 +2007,7 @@ export class GameEngine {
     const idlePurr = st.isGrounded && st.speed < 2 ? Math.sin(this.totalTimeSec * 12) * 0.012 : 0;
     rig.root.scale.set(scale, scale * squashY * jumpStretch * landSquash, scale);
     rig.bodyGroup.position.y = (st.landAnimTimer > 0 ? -0.09 : 0) + idlePurr;
-    rig.root.visible = st.respawnTimer <= 0;
+    rig.root.visible = st.respawnTimer <= 0 && currLife !== 'destroyed' && !st.eliminated;
 
     rig.shieldMesh.visible = st.activePowerUpEffect === 'shield';
     if (rig.propeller) rig.propeller.rotation.y += dt * (4 + st.speed * 0.4);
@@ -1815,12 +2023,18 @@ export class GameEngine {
         rig.wheelMounts[i].position.y = restY + (comp - 0.3) * 0.24;
       }
     }
-    // Bright brake light illumination when braking
-    for (const bl of rig.brakeLights) {
-      const mat = bl.material as THREE.MeshBasicMaterial;
-      mat.color.setHex(st.isBraking ? 0xff0033 : 0x991b2e);
-      bl.scale.setScalar(st.isBraking ? 1.18 : 1.0);
-    }
+
+    // 3D Personalized Rear License Plate + Headlights / Brake / Reverse / Signals
+    const weatherLights =
+      this.activeWeather === 'night' || this.activeWeather === 'foggy' ? LIGHT_HEADLIGHTS : 0;
+    syncVehiclePlateAndLights(
+      rig,
+      playerName,
+      (st.lightFlags ?? 0) | weatherLights,
+      this.totalTimeSec,
+      isLocalRig,
+      this.dynamicLightingEnabled
+    );
 
     for (const f of rig.nitroFlames) {
       f.visible = st.isBoosting;
@@ -1840,7 +2054,6 @@ export class GameEngine {
       this.particles.emit(st.position, custom.nitroColor, 1, 2.6, 0.42, 0.34, 0, true);
     }
 
-    const isLocalRig = st.playerId === 'local' || st.playerId === this.net.playerId;
     rig.flagInstance = attachOrUpdateVehicleFlag(
       rig.flagAnchor,
       rig.flagInstance,

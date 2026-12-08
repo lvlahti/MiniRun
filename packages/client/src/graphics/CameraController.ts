@@ -59,6 +59,8 @@ export class CameraController {
   private shakeTimer = 0;
   private shakeStrength = 0;
   private initializedChase = false;
+  rearViewActive = false;
+  private rearViewBlend = 0;
 
   constructor() {
     this.loadPreferences();
@@ -355,10 +357,17 @@ export class CameraController {
       const yRate = target.isGrounded === false ? 5.2 : 12.0;
       this.smoothedTargetY = lerp(this.smoothedTargetY, target.y, 1 - Math.exp(-yRate * dt));
 
-      const fwdX = Math.sin(this.smoothedYaw);
-      const fwdZ = Math.cos(this.smoothedYaw);
-      const rightX = Math.cos(this.smoothedYaw);
-      const rightZ = -Math.sin(this.smoothedYaw);
+      this.rearViewBlend = lerp(
+        this.rearViewBlend,
+        this.rearViewActive ? 1 : 0,
+        1 - Math.exp(-18 * dt)
+      );
+
+      const effYaw = this.smoothedYaw + Math.PI * this.rearViewBlend;
+      const fwdX = Math.sin(effYaw);
+      const fwdZ = Math.cos(effYaw);
+      const rightX = Math.cos(effYaw);
+      const rightZ = -Math.sin(effYaw);
 
       const speedRatio = clamp(target.speed / 40, 0, 1.25);
       const driftSwing = target.isDrifting
@@ -419,10 +428,12 @@ export class CameraController {
     }
 
     const posAlpha =
-      this.mode === 'building' || this.mode === 'spectator'
+      this.rearViewBlend > 0.02
+        ? 1 - Math.exp(-26 * dt)
+        : this.mode === 'building' || this.mode === 'spectator'
         ? 1 - Math.exp(-15 * dt)
         : 1 - Math.exp(-18 * dt);
-    const lookAlpha = 1 - Math.exp(-20 * dt);
+    const lookAlpha = this.rearViewBlend > 0.02 ? 1 - Math.exp(-28 * dt) : 1 - Math.exp(-20 * dt);
     this.currentPos.lerp(desiredPos, posAlpha);
     this.currentLook.lerp(desiredLook, lookAlpha);
 

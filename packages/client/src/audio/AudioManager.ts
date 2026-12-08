@@ -1,16 +1,20 @@
-import { HornId, SurfaceKind, VehicleModelId, VehicleNetState, clamp } from '@rouzrun/shared';
+import { HornId, SurfaceKind, VehicleModelId, VehicleNetState, WeatherKind, clamp } from '@rouzrun/shared';
 import { EngineAudioSystem } from './EngineAudioSystem.js';
+import { MusicEngine, MusicPhase } from './MusicEngine.js';
 
 export interface AudioSettings {
   master: number;
   music: number;
   sfx: number;
+  traps: number;
+  gadgets: number;
   engine: number;
   environment: number;
+  weather: number;
   ui: number;
 }
 
-const STORAGE_KEY = 'rouzrun_audio_v2';
+const STORAGE_KEY = 'rouzrun_audio_v3';
 
 export class AudioManager {
   private ctx: AudioContext | null = null;
@@ -18,22 +22,26 @@ export class AudioManager {
   private masterGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private trapsGain: GainNode | null = null;
+  private gadgetsGain: GainNode | null = null;
   private engineGain: GainNode | null = null;
   private envGain: GainNode | null = null;
+  private weatherGain: GainNode | null = null;
   private uiGain: GainNode | null = null;
 
   private engineAudio: EngineAudioSystem;
-  private musicInterval: ReturnType<typeof setInterval> | null = null;
-  private musicStep = 0;
-  private musicPlaying = false;
+  private musicEngine: MusicEngine;
   private lastSuspensionThumpAt = 0;
 
   settings: AudioSettings = {
     master: 0.72,
     music: 0.4,
     sfx: 0.8,
+    traps: 0.82,
+    gadgets: 0.78,
     engine: 0.65,
     environment: 0.68,
+    weather: 0.65,
     ui: 0.7,
   };
 
@@ -50,6 +58,12 @@ export class AudioManager {
       () => this.engineGain,
       () => this.sfxGain,
       () => this.envGain
+    );
+    this.musicEngine = new MusicEngine(
+      () => this.ctx,
+      () => this.musicGain,
+      () => this.envGain,
+      () => this.weatherGain
     );
   }
 
@@ -70,14 +84,20 @@ export class AudioManager {
       this.masterGain = this.ctx.createGain();
       this.musicGain = this.ctx.createGain();
       this.sfxGain = this.ctx.createGain();
+      this.trapsGain = this.ctx.createGain();
+      this.gadgetsGain = this.ctx.createGain();
       this.engineGain = this.ctx.createGain();
       this.envGain = this.ctx.createGain();
+      this.weatherGain = this.ctx.createGain();
       this.uiGain = this.ctx.createGain();
 
       this.musicGain.connect(this.masterGain);
       this.sfxGain.connect(this.masterGain);
+      this.trapsGain.connect(this.masterGain);
+      this.gadgetsGain.connect(this.masterGain);
       this.engineGain.connect(this.masterGain);
       this.envGain.connect(this.masterGain);
+      this.weatherGain.connect(this.masterGain);
       this.uiGain.connect(this.masterGain);
       this.masterGain.connect(this.limiter);
       this.limiter.connect(this.ctx.destination);
@@ -87,7 +107,10 @@ export class AudioManager {
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    this.musicEngine.setWeather(this.currentWeather);
   }
+
+  private currentWeather: WeatherKind = 'sunny';
 
   saveSettings(next: AudioSettings): void {
     this.settings = { ...next };
@@ -104,8 +127,11 @@ export class AudioManager {
     this.masterGain.gain.value = this.settings.master;
     if (this.musicGain) this.musicGain.gain.value = this.settings.music;
     if (this.sfxGain) this.sfxGain.gain.value = this.settings.sfx;
+    if (this.trapsGain) this.trapsGain.gain.value = this.settings.traps;
+    if (this.gadgetsGain) this.gadgetsGain.gain.value = this.settings.gadgets;
     if (this.engineGain) this.engineGain.gain.value = this.settings.engine;
     if (this.envGain) this.envGain.gain.value = this.settings.environment;
+    if (this.weatherGain) this.weatherGain.gain.value = this.settings.weather;
     if (this.uiGain) this.uiGain.gain.value = this.settings.ui;
   }
 
@@ -219,29 +245,25 @@ export class AudioManager {
   }
 
   startMusic(): void {
-    if (this.musicPlaying) return;
     this.unlock();
-    this.musicPlaying = true;
-    const bassNotes = [130.81, 130.81, 164.81, 196.0, 146.83, 146.83, 174.61, 196.0];
-    const leadNotes = [523.25, 659.25, 783.99, 659.25, 587.33, 698.46, 880.0, 783.99];
-    this.musicInterval = setInterval(() => {
-      if (!this.ctx || this.ctx.state !== 'running') return;
-      const b = bassNotes[this.musicStep % bassNotes.length];
-      this.tone(b, 0.22, 'triangle', 'music', 0.14);
-      if (this.musicStep % 2 === 0) {
-        const l = leadNotes[(this.musicStep / 2) % leadNotes.length];
-        this.tone(l, 0.18, 'sine', 'music', 0.08);
-      }
-      this.musicStep += 1;
-    }, 240);
+    this.musicEngine.start();
   }
 
   stopMusic(): void {
-    this.musicPlaying = false;
-    if (this.musicInterval) {
-      clearInterval(this.musicInterval);
-      this.musicInterval = null;
-    }
+    this.musicEngine.stop();
+  }
+
+  setMusicPhase(phase: MusicPhase): void {
+    this.musicEngine.setPhase(phase);
+  }
+
+  setMapMusic(mapId: string): void {
+    this.musicEngine.setMap(mapId);
+  }
+
+  setWeatherAmbience(weather: WeatherKind): void {
+    this.currentWeather = weather;
+    this.musicEngine.setWeather(weather);
   }
 
   playClick(): void {
@@ -294,15 +316,17 @@ export class AudioManager {
 
   playTrapHit(word: string, pos?: { x: number; y: number; z: number }): void {
     this.unlock();
+    const trapDest = this.trapsGain ?? undefined;
     const trigger = (dest?: AudioNode) => {
+      const target = dest ?? trapDest;
       if (word === 'BOING!') {
-        this.tone(220, 0.28, 'sine', 'sfx', 0.28, 720, dest);
+        this.tone(220, 0.28, 'sine', 'sfx', 0.28, 720, target);
       } else if (word === 'ZAP!') {
-        this.tone(920, 0.22, 'sawtooth', 'sfx', 0.22, 220, dest);
+        this.tone(920, 0.22, 'sawtooth', 'sfx', 0.22, 220, target);
       } else if (word === 'KABOOM!' || word === 'SMASH!') {
-        this.tone(140, 0.32, 'sawtooth', 'sfx', 0.3, 42, dest);
+        this.tone(140, 0.32, 'sawtooth', 'sfx', 0.3, 42, target);
       } else {
-        this.tone(310, 0.2, 'square', 'sfx', 0.22, 120, dest);
+        this.tone(310, 0.2, 'square', 'sfx', 0.22, 120, target);
       }
     };
     if (pos) {
@@ -310,6 +334,19 @@ export class AudioManager {
     } else {
       trigger();
     }
+  }
+
+  playDestruction(): void {
+    this.unlock();
+    const dest = this.trapsGain ?? undefined;
+    this.tone(130, 0.38, 'sawtooth', 'sfx', 0.36, 36, dest);
+    setTimeout(() => this.tone(340, 0.24, 'triangle', 'sfx', 0.22, 90, dest), 55);
+  }
+
+  playShieldBlock(): void {
+    this.unlock();
+    const dest = this.gadgetsGain ?? undefined;
+    this.tone(520, 0.18, 'sine', 'sfx', 0.25, 980, dest);
   }
 
   playCollision(intensity = 0.5, pos?: { x: number; y: number; z: number }): void {
@@ -359,8 +396,9 @@ export class AudioManager {
 
   playGadgetBoost(): void {
     this.unlock();
-    this.tone(440, 0.14, 'sine', 'sfx', 0.22, 880);
-    setTimeout(() => this.tone(660, 0.18, 'triangle', 'sfx', 0.18, 1080), 65);
+    const dest = this.gadgetsGain ?? undefined;
+    this.tone(440, 0.14, 'sine', 'sfx', 0.22, 880, dest);
+    setTimeout(() => this.tone(660, 0.18, 'triangle', 'sfx', 0.18, 1080, dest), 65);
   }
 
   playEraserPop(): void {

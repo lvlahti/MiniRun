@@ -1,6 +1,7 @@
 import {
   ALL_GADGET_IDS,
   ALL_TRAP_IDS,
+  ALL_WEATHER_KINDS,
   DraftInventoryItem,
   GADGET_REGISTRY,
   GadgetCategory,
@@ -9,6 +10,8 @@ import {
   TRAP_REGISTRY,
   TrapId,
   TrapTier,
+  WEATHER_CONFIGS,
+  WeatherKind,
 } from '@rouzrun/shared';
 import { AudioManager } from '../audio/AudioManager.js';
 import { BuildToolKind } from '../engine/GameEngine.js';
@@ -26,16 +29,20 @@ export interface BuilderUIState {
   activeTab: BuilderTab;
   activeTool: BuildToolKind;
   trapTierFilter: 'all' | TrapTier;
+  trapLethalityFilter?: 'all' | 'deadly' | 'disruption';
   gadgetCategoryFilter: 'all' | GadgetCategory;
   searchQuery: string;
   selectedTrap: TrapId;
   selectedGadget: GadgetId;
+  ghostRotDeg?: number;
+  ghostSnapDeg?: 0 | 15 | 45;
   enabledTraps: TrapId[];
   enabledGadgets: GadgetId[];
   draftInventory: DraftInventoryItem[];
   ready: boolean;
   isPractice: boolean;
   practiceMaxSpeedKmh: number;
+  practiceWeather?: WeatherKind;
   validityOk: boolean;
   validityReason?: string;
   hoveredEraseTarget?: { kind: 'trap' | 'gadget'; id: string; name: string; ownerName: string } | null;
@@ -51,10 +58,13 @@ export interface BuilderUICallbacks {
   onPreviewGadget: (id: GadgetId) => void;
   onFilterChange: (patch: {
     trapTierFilter?: 'all' | TrapTier;
+    trapLethalityFilter?: 'all' | 'deadly' | 'disruption';
     gadgetCategoryFilter?: 'all' | GadgetCategory;
     searchQuery?: string;
   }) => void;
   onRotate: (dir: number) => void;
+  onSetRotationDeg?: (deg: number) => void;
+  onToggleSnap?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onDeleteSelected: () => void;
@@ -65,6 +75,8 @@ export interface BuilderUICallbacks {
   onSandboxClearTraps?: () => void;
   onSandboxClearGadgets?: () => void;
   onSandboxClearAll?: () => void;
+  onSandboxWeather?: (w: WeatherKind) => void;
+  onSandboxOpenRecords?: () => void;
   onExitPractice?: () => void;
 }
 
@@ -178,6 +190,7 @@ export function renderBuilderUI(
     cardsHtml = ALL_TRAP_IDS.filter((id) => state.enabledTraps.includes(id))
       .map((id) => TRAP_REGISTRY[id])
       .filter((t) => state.trapTierFilter === 'all' || t.tier === state.trapTierFilter)
+      .filter((t) => !state.trapLethalityFilter || state.trapLethalityFilter === 'all' || t.lethality === state.trapLethalityFilter)
       .filter((t) => !q || t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q))
       .map((t) => {
         const canAfford = state.unlimitedBudget || state.credits >= t.cost;
@@ -226,8 +239,17 @@ export function renderBuilderUI(
           <div class="hud-pill" id="bld-credits" style="border-color:var(--accent-green);">
             💰 ${isDraftMode ? `${state.draftInventory.length} Left` : state.unlimitedBudget ? '∞ Free' : `${state.credits} Credits`}
           </div>
-          <button class="btn btn-dark btn-sm" id="bld-rot-l">↺ Q</button>
-          <button class="btn btn-dark btn-sm" id="bld-rot-r">↻ E</button>
+          <div style="display:flex;align-items:center;gap:4px;background:rgba(15,23,42,0.7);border:1.5px solid #475569;border-radius:10px;padding:3px 6px;">
+            <button class="btn btn-dark btn-xs" id="bld-rot-l" title="Hold R to rotate left">↺ R</button>
+            <span id="bld-rot-badge" style="font-size:12px;font-weight:900;color:var(--accent-cyan);min-width:96px;text-align:center;">
+              Rotation: ${Math.round(state.ghostRotDeg ?? 0)}°
+            </span>
+            <input class="field-input" id="bld-rot-num" type="number" min="0" max="359" value="${Math.round(state.ghostRotDeg ?? 0)}" style="width:54px;padding:2px 4px;font-size:12px;" title="Exact degree (0-359)"/>
+            <button class="btn btn-dark btn-xs" id="bld-rot-r" title="Hold E to rotate right">↻ E</button>
+            <button class="btn ${(state.ghostSnapDeg ?? 0) === 0 ? 'btn-cyan' : 'btn-dark'} btn-xs" id="bld-snap-btn" title="Toggle rotation snap">
+              ${(state.ghostSnapDeg ?? 0) === 0 ? 'Free 360°' : `Snap ${state.ghostSnapDeg}°`}
+            </button>
+          </div>
           <button class="btn btn-dark btn-sm" id="bld-undo">↩ Undo</button>
           <button class="btn btn-dark btn-sm" id="bld-redo">↪ Redo</button>
           <button class="btn btn-red btn-sm" id="bld-del">🗑 Del</button>
@@ -245,6 +267,12 @@ export function renderBuilderUI(
                     ${[50, 80, 120, 160].map((v) => `<option value="${v}" ${state.practiceMaxSpeedKmh === v ? 'selected' : ''}>${v} km/h</option>`).join('')}
                   </select>
                 </label>
+                <label style="display:flex;align-items:center;gap:4px;font-size:12px;">🌤 Weather:
+                  <select class="field-select" id="sbx-wx" style="padding:3px 6px;width:auto;">
+                    ${ALL_WEATHER_KINDS.map((w) => `<option value="${w}" ${(state.practiceWeather ?? 'sunny') === w ? 'selected' : ''}>${WEATHER_CONFIGS[w].label}</option>`).join('')}
+                  </select>
+                </label>
+                <button class="btn btn-dark btn-sm" id="sbx-rec">🏆 Records</button>
                 <button class="btn btn-dark btn-sm" id="sbx-clr-t">Clear Traps</button>
                 <button class="btn btn-dark btn-sm" id="sbx-clr-g">Clear Gadgets</button>
                 <button class="btn btn-red btn-sm" id="sbx-clr-all">Clear All</button>
@@ -270,7 +298,12 @@ export function renderBuilderUI(
                 <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
                   ${
                     state.activeTab === 'traps'
-                      ? `<select class="field-select" id="bld-tier-filter" style="padding:4px 8px;width:auto;font-size:12px;">
+                      ? `<select class="field-select" id="bld-leth-filter" style="padding:4px 8px;width:auto;font-size:12px;">
+                          <option value="all" ${(state.trapLethalityFilter ?? 'all') === 'all' ? 'selected' : ''}>All Types (40)</option>
+                          <option value="deadly" ${state.trapLethalityFilter === 'deadly' ? 'selected' : ''}>💀 Deadly (20)</option>
+                          <option value="disruption" ${state.trapLethalityFilter === 'disruption' ? 'selected' : ''}>⚡ Disruption (20)</option>
+                        </select>
+                        <select class="field-select" id="bld-tier-filter" style="padding:4px 8px;width:auto;font-size:12px;">
                           <option value="all" ${state.trapTierFilter === 'all' ? 'selected' : ''}>All Tiers</option>
                           <option value="basic" ${state.trapTierFilter === 'basic' ? 'selected' : ''}>Basic</option>
                           <option value="medium" ${state.trapTierFilter === 'medium' ? 'selected' : ''}>Medium</option>
@@ -311,6 +344,14 @@ export function renderBuilderUI(
 
   container.querySelector('#bld-rot-l')!.addEventListener('click', () => cb.onRotate(-1));
   container.querySelector('#bld-rot-r')!.addEventListener('click', () => cb.onRotate(1));
+  container.querySelector('#bld-rot-num')?.addEventListener('change', (e) => {
+    const deg = Number((e.target as HTMLInputElement).value);
+    if (Number.isFinite(deg)) cb.onSetRotationDeg?.(deg);
+  });
+  container.querySelector('#bld-snap-btn')?.addEventListener('click', () => {
+    audio.playClick();
+    cb.onToggleSnap?.();
+  });
   container.querySelector('#bld-undo')!.addEventListener('click', cb.onUndo);
   container.querySelector('#bld-redo')!.addEventListener('click', cb.onRedo);
   container.querySelector('#bld-del')!.addEventListener('click', cb.onDeleteSelected);
@@ -326,6 +367,11 @@ export function renderBuilderUI(
     cb.onSelectEraser();
   });
 
+  container.querySelector('#bld-leth-filter')?.addEventListener('change', (e) => {
+    cb.onFilterChange({
+      trapLethalityFilter: (e.target as HTMLSelectElement).value as 'all' | 'deadly' | 'disruption',
+    });
+  });
   container.querySelector('#bld-tier-filter')?.addEventListener('change', (e) => {
     cb.onFilterChange({ trapTierFilter: (e.target as HTMLSelectElement).value as 'all' | TrapTier });
   });
@@ -424,10 +470,27 @@ export function renderBuilderUI(
   container.querySelector('#sbx-spd')?.addEventListener('change', (e) => {
     cb.onSandboxMaxSpeed?.(Number((e.target as HTMLSelectElement).value));
   });
+  container.querySelector('#sbx-wx')?.addEventListener('change', (e) => {
+    cb.onSandboxWeather?.((e.target as HTMLSelectElement).value as WeatherKind);
+  });
+  container.querySelector('#sbx-rec')?.addEventListener('click', () => cb.onSandboxOpenRecords?.());
   container.querySelector('#sbx-clr-t')?.addEventListener('click', () => cb.onSandboxClearTraps?.());
   container.querySelector('#sbx-clr-g')?.addEventListener('click', () => cb.onSandboxClearGadgets?.());
   container.querySelector('#sbx-clr-all')?.addEventListener('click', () => cb.onSandboxClearAll?.());
   container.querySelector('#sbx-exit')?.addEventListener('click', () => cb.onExitPractice?.());
+}
+
+export function updateBuilderRotationBadge(
+  container: HTMLElement,
+  deg: number
+): void {
+  const rounded = ((Math.round(deg) % 360) + 360) % 360;
+  const el = container.querySelector('#bld-rot-badge');
+  if (el) el.textContent = `Rotation: ${rounded}°`;
+  const num = container.querySelector('#bld-rot-num') as HTMLInputElement | null;
+  if (num && document.activeElement !== num) {
+    num.value = String(rounded);
+  }
 }
 
 export function updateBuilderBanner(

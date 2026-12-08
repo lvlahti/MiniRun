@@ -9,7 +9,8 @@ export class MapSelectorModal {
 
   open(
     selectedMapId: string,
-    onSelect: (mapId: string) => void
+    onSelect: (mapId: string) => void,
+    onOpenRecords?: (mapId: string) => void
   ): void {
     this.close();
 
@@ -82,11 +83,13 @@ export class MapSelectorModal {
                           <span class="badge-chip diff-${m.difficulty.toLowerCase()}">${m.difficulty}</span>
                         </div>
                         <div style="font-size:11.5px;color:var(--text-muted);min-height:32px;">${m.description}</div>
-                        <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:11px;margin-top:4px;">
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;font-size:11px;margin-top:4px;align-items:center;">
                           <span class="badge-chip">${(m.sizeCategory ?? 'small').toUpperCase()}</span>
                           <span class="badge-chip">📏 ${m.routeLengthMeters ?? 550}m</span>
                           <span class="badge-chip">⏱ ~${m.estimatedDurationSec ?? 40}s</span>
+                          ${onOpenRecords ? `<button class="btn btn-dark btn-xs ms-rec-btn" data-rec-map="${m.id}" style="margin-left:auto;">🏆 Records</button>` : ''}
                         </div>
+                        <div class="ms-wr-line" data-wr-map="${m.id}" style="font-size:11px;color:var(--accent-yellow);margin-top:4px;"></div>
                       </div>
                     </div>
                   `;
@@ -126,6 +129,30 @@ export class MapSelectorModal {
     overlay.querySelector('#ms-rand-small')!.addEventListener('click', () => pickRandom('small'));
     overlay.querySelector('#ms-rand-medium')!.addEventListener('click', () => pickRandom('medium'));
     overlay.querySelector('#ms-rand-large')!.addEventListener('click', () => pickRandom('large'));
+
+    overlay.querySelectorAll('.ms-rec-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.audio.playClick();
+        const mid = (btn as HTMLElement).dataset.recMap!;
+        onOpenRecords?.(mid);
+      });
+    });
+
+    fetch('/api/records/summary', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((summary: Record<string, { wrTimeMs: number | null; wrHolder: string | null; personalBestMs: number | null }>) => {
+        overlay.querySelectorAll('.ms-wr-line').forEach((el) => {
+          const mid = (el as HTMLElement).dataset.wrMap!;
+          const s = summary[mid];
+          if (!s || (s.wrTimeMs === null && s.personalBestMs === null)) return;
+          const parts: string[] = [];
+          if (s.wrTimeMs !== null) parts.push(`🥇 WR ${(s.wrTimeMs / 1000).toFixed(2)}s (${s.wrHolder ?? 'Pro'})`);
+          if (s.personalBestMs !== null) parts.push(`⭐ PB ${(s.personalBestMs / 1000).toFixed(2)}s`);
+          el.textContent = parts.join(' • ');
+        });
+      })
+      .catch(() => {});
 
     overlay.querySelectorAll('.map-card').forEach((card) => {
       card.addEventListener('click', () => {

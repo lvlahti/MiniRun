@@ -5,9 +5,14 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   CustomMapProject,
   DailyChallenge,
+  MapRecordCategory,
+  MapRecordEntry,
+  MapRecordFilter,
   PlayerProfile,
   TrackDefinition,
   VehicleCustomization,
+  VehicleModelId,
+  WeatherKind,
   createDefaultCustomization,
 } from '@rouzrun/shared';
 
@@ -202,6 +207,33 @@ export class GameDatabase {
         achieved_at INTEGER NOT NULL,
         PRIMARY KEY (account_id, map_id)
       );
+      `
+    );
+
+    runMigration(
+      2,
+      'create_map_records_and_indexes',
+      `
+      CREATE TABLE IF NOT EXISTS map_records (
+        map_id TEXT NOT NULL,
+        category TEXT NOT NULL,
+        map_version INTEGER NOT NULL DEFAULT 1,
+        account_id TEXT NOT NULL,
+        player_name TEXT NOT NULL,
+        vehicle_model_id TEXT NOT NULL,
+        best_time_ms INTEGER NOT NULL,
+        max_speed_kmh INTEGER NOT NULL DEFAULT 80,
+        turbo_bonus_kmh INTEGER NOT NULL DEFAULT 20,
+        turbo_duration_sec REAL NOT NULL DEFAULT 3,
+        weather TEXT NOT NULL DEFAULT 'sunny',
+        respawns_used INTEGER NOT NULL DEFAULT 0,
+        config_fingerprint TEXT NOT NULL,
+        recorded_at INTEGER NOT NULL,
+        PRIMARY KEY (map_id, category, map_version, account_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_map_records_ranking
+        ON map_records(map_id, category, map_version, best_time_ms ASC);
       `
     );
   }
@@ -525,6 +557,7 @@ export class GameDatabase {
     this.db.prepare('DELETE FROM auth_sessions WHERE account_id = ?').run(accountId);
     this.db.prepare('DELETE FROM account_presets WHERE account_id = ?').run(accountId);
     this.db.prepare('DELETE FROM map_best_times WHERE account_id = ?').run(accountId);
+    this.db.prepare('DELETE FROM map_records WHERE account_id = ?').run(accountId);
     const res = this.db.prepare('DELETE FROM accounts WHERE account_id = ?').run(accountId);
     return Number(res.changes ?? 0) > 0;
   }
@@ -736,6 +769,244 @@ export class GameDatabase {
       reason: String(r.reason),
       createdAt: Number(r.created_at),
     }));
+  }
+
+  upsertMapRecord(params: {
+    mapId: string;
+    category: MapRecordCategory;
+    mapVersion: number;
+    accountId: string;
+    playerName: string;
+    vehicleModelId: VehicleModelId;
+    timeMs: number;
+    maxSpeedKmh?: number;
+    turboSpeedBonusKmh?: number;
+    turboDurationSec?: number;
+    respawnsUsed?: number;
+    weather: WeatherKind;
+    configFingerprint: string;
+  }): {
+    isNewPb: boolean;
+    previousBestMs: number | null;
+    rank: number;
+    entry: MapRecordEntry;
+  } {
+    const cleanTimeMs = Math.round(params.timeMs);
+    if (!Number.isFinite(cleanTimeMs) || cleanTimeMs < 3000) {
+      throw new Error('Invalid record finish time.');
+    }
+    const cleanName = (params.playerName || 'Racer').trim().slice(0, 18) || 'Racer';
+    const now = Date.now();
+    const mapVer = Math.max(1, Math.round(params.mapVersion));
+    const maxSpd = Math.round(params.maxSpeedKmh ?? 80);
+    const tbBonus = Math.round(params.turboSpeedBonusKmh ?? 20);
+    const tbDur = Number(params.turboDurationSec ?? 3);
+    const rspUsed = Math.max(0, Math.round(params.respawnsUsed ?? 0));
+
+    const existing = this.db
+      .prepare(
+        `SELECT best_time_ms, vehicle_model_id, max_speed_kmh, turbo_bonus_kmh, turbo_duration_sec,
+                weather, respawns_used, config_fingerprint, recorded_at, player_name
+         FROM map_records
+         WHERE map_id = ? AND category = ? AND map_version = ? AND account_id = ?`
+      )
+      .get(params.mapId, params.category, mapVer, params.accountId) as
+      | {
+          best_time_ms: number;
+          vehicle_model_id: string;
+          max_speed_kmh: number;
+          turbo_bonus_kmh: number;
+          turbo_duration_sec: number;
+          weather: string;
+          respawns_used: number;
+          config_fingerprint: string;
+          recorded_at: number;
+          player_name: string;
+        }
+      | undefined;
+
+    const prevBest = existing ? Number(existing.best_time_ms) : null;
+    const isNewPb = prevBest === null || cleanTimeMs < prevBest;
+
+    if (isNewPb) {
+      this.db
+        .prepare(
+          `INSERT INTO map_records (
+            map_id, category, map_version, account_id, player_name,
+            vehicle_model_id, best_time_ms, max_speed_kmh, turbo_bonus_kmh,
+            turbo_duration_sec, weather, respawns_used, config_fingerprint, recorded_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(map_id, category, map_version, account_id) DO UPDATE SET
+            player_name = excluded.player_name,
+            vehicle_model_id = excluded.vehicle_model_id,
+            best_time_ms = excluded.best_time_ms,
+            max_speed_kmh = excluded.max_speed_kmh,
+            turbo_bonus_kmh = excluded.turbo_bonus_kmh,
+            turbo_duration_sec = excluded.turbo_duration_sec,
+            weather = excluded.weather,
+            respawns_used = excluded.respawns_used,
+            config_fingerprint = excluded.config_fingerprint,
+            recorded_at = excluded.recorded_at`
+        )
+        .run(
+          params.mapId,
+          params.category,
+          mapVer,
+          params.accountId,
+          cleanName,
+          params.vehicleModelId,
+          cleanTimeMs,
+          maxSpd,
+          tbBonus,
+          tbDur,
+          params.weather,
+          rspUsed,
+          params.configFingerprint,
+          now
+        );
+    }
+
+    const effTime = isNewPb ? cleanTimeMs : (prevBest as number);
+    const betterRow = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM map_records
+         WHERE map_id = ? AND category = ? AND map_version = ? AND best_time_ms < ?`
+      )
+      .get(params.mapId, params.category, mapVer, effTime) as { cnt?: number } | undefined;
+    const rank = Number(betterRow?.cnt ?? 0) + 1;
+
+    return {
+      isNewPb,
+      previousBestMs: prevBest,
+      rank,
+      entry: {
+        mapId: params.mapId,
+        category: params.category,
+        mapVersion: mapVer,
+        playerId: params.accountId,
+        username: isNewPb ? cleanName : String(existing?.player_name ?? cleanName),
+        vehicleModel: (isNewPb
+          ? params.vehicleModelId
+          : String(existing?.vehicle_model_id ?? params.vehicleModelId)) as VehicleModelId,
+        bestTimeMs: effTime,
+        maxSpeedKmh: isNewPb ? maxSpd : Number(existing?.max_speed_kmh ?? maxSpd),
+        turboSpeedBonusKmh: isNewPb ? tbBonus : Number(existing?.turbo_bonus_kmh ?? tbBonus),
+        turboDurationSec: isNewPb ? tbDur : Number(existing?.turbo_duration_sec ?? tbDur),
+        weather: (isNewPb ? params.weather : String(existing?.weather ?? params.weather)) as WeatherKind,
+        respawnsUsed: isNewPb ? rspUsed : Number(existing?.respawns_used ?? rspUsed),
+        configFingerprint: isNewPb
+          ? params.configFingerprint
+          : String(existing?.config_fingerprint ?? params.configFingerprint),
+        achievedAt: isNewPb ? now : Number(existing?.recorded_at ?? now),
+      },
+    };
+  }
+
+  getMapRecords(params: {
+    mapId: string;
+    category?: MapRecordCategory;
+    period?: MapRecordFilter;
+    accountId?: string;
+    mapVersion?: number;
+    limit?: number;
+  }): MapRecordEntry[] {
+    const category: MapRecordCategory = params.category ?? 'official_time_trial';
+    const period: MapRecordFilter = params.period ?? 'all_time';
+    const limit = Math.max(1, Math.min(100, Math.round(params.limit ?? 25)));
+
+    if (period === 'personal' && !params.accountId) {
+      return [];
+    }
+
+    const clauses: string[] = ['map_id = ?', 'category = ?'];
+    const args: Array<string | number> = [params.mapId, category];
+
+    if (typeof params.mapVersion === 'number' && params.mapVersion > 0) {
+      clauses.push('map_version = ?');
+      args.push(Math.round(params.mapVersion));
+    }
+    if (period === 'weekly') {
+      clauses.push('recorded_at >= ?');
+      args.push(Date.now() - 7 * 86_400_000);
+    } else if (period === 'monthly') {
+      clauses.push('recorded_at >= ?');
+      args.push(Date.now() - 30 * 86_400_000);
+    } else if (period === 'personal' && params.accountId) {
+      clauses.push('account_id = ?');
+      args.push(params.accountId);
+    }
+
+    args.push(limit);
+    const sql = `SELECT * FROM map_records WHERE ${clauses.join(' AND ')} ORDER BY best_time_ms ASC, recorded_at ASC LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...args) as Array<Record<string, unknown>>;
+
+    return rows.map((r) => ({
+      mapId: String(r.map_id),
+      category: String(r.category) as MapRecordCategory,
+      mapVersion: Number(r.map_version ?? 1),
+      playerId: String(r.account_id),
+      username: String(r.player_name),
+      vehicleModel: String(r.vehicle_model_id) as VehicleModelId,
+      bestTimeMs: Number(r.best_time_ms),
+      maxSpeedKmh: Number(r.max_speed_kmh ?? 80),
+      turboSpeedBonusKmh: Number(r.turbo_bonus_kmh ?? 20),
+      turboDurationSec: Number(r.turbo_duration_sec ?? 3),
+      weather: String(r.weather) as WeatherKind,
+      respawnsUsed: Number(r.respawns_used ?? 0),
+      configFingerprint: String(r.config_fingerprint),
+      achievedAt: Number(r.recorded_at),
+    }));
+  }
+
+  getMapRecordsSummary(
+    accountId?: string
+  ): Record<string, { wrTimeMs: number | null; wrHolder: string | null; personalBestMs: number | null }> {
+    const wrRows = this.db
+      .prepare(
+        `SELECT mr.map_id, mr.best_time_ms, mr.player_name
+         FROM map_records mr
+         INNER JOIN (
+           SELECT map_id, MIN(best_time_ms) AS min_t
+           FROM map_records
+           WHERE category = 'official_time_trial'
+           GROUP BY map_id
+         ) best ON best.map_id = mr.map_id AND best.min_t = mr.best_time_ms AND mr.category = 'official_time_trial'
+         ORDER BY mr.recorded_at ASC`
+      )
+      .all() as Array<{ map_id: string; best_time_ms: number; player_name: string }>;
+
+    const out: Record<
+      string,
+      { wrTimeMs: number | null; wrHolder: string | null; personalBestMs: number | null }
+    > = {};
+    for (const r of wrRows) {
+      if (!out[r.map_id]) {
+        out[r.map_id] = {
+          wrTimeMs: Number(r.best_time_ms),
+          wrHolder: String(r.player_name),
+          personalBestMs: null,
+        };
+      }
+    }
+
+    if (accountId) {
+      const pbRows = this.db
+        .prepare(
+          `SELECT map_id, MIN(best_time_ms) AS min_t
+           FROM map_records
+           WHERE account_id = ?
+           GROUP BY map_id`
+        )
+        .all(accountId) as Array<{ map_id: string; min_t: number }>;
+      for (const pb of pbRows) {
+        if (!out[pb.map_id]) {
+          out[pb.map_id] = { wrTimeMs: null, wrHolder: null, personalBestMs: Number(pb.min_t) };
+        } else {
+          out[pb.map_id].personalBestMs = Number(pb.min_t);
+        }
+      }
+    }
+    return out;
   }
 
   close(): void {

@@ -197,6 +197,32 @@ export class SkyEnvironment {
     this.rebuildHorizon(p);
   }
 
+  applyWeatherTint(weather: string): void {
+    if (weather === 'sunset') {
+      this.skyMat.uniforms.uTopColor.value.set('#312e81');
+      this.skyMat.uniforms.uMidColor.value.set('#c026d3');
+      this.skyMat.uniforms.uHorizonColor.value.set('#fb923c');
+      this.skyMat.uniforms.uSunColor.value.set('#fde047');
+      this.skyMat.uniforms.uSunDir.value.set(0.65, 0.16, -0.5).normalize();
+    } else if (weather === 'night') {
+      this.skyMat.uniforms.uTopColor.value.set('#020617');
+      this.skyMat.uniforms.uMidColor.value.set('#0f172a');
+      this.skyMat.uniforms.uHorizonColor.value.set('#1e1b4b');
+      this.skyMat.uniforms.uSunColor.value.set('#bfdbfe');
+      this.skyMat.uniforms.uSunDir.value.set(-0.4, 0.65, 0.35).normalize();
+    } else if (weather === 'rainy' || weather === 'cloudy') {
+      this.skyMat.uniforms.uTopColor.value.set('#334155');
+      this.skyMat.uniforms.uMidColor.value.set('#64748b');
+      this.skyMat.uniforms.uHorizonColor.value.set('#cbd5e1');
+    } else if (weather === 'snowy' || weather === 'foggy') {
+      this.skyMat.uniforms.uTopColor.value.set('#64748b');
+      this.skyMat.uniforms.uMidColor.value.set('#cbd5e1');
+      this.skyMat.uniforms.uHorizonColor.value.set('#f1f5f9');
+    } else {
+      this.skyMat.uniforms.uSunDir.value.set(0.45, 0.52, 0.35).normalize();
+    }
+  }
+
   private rebuildHorizon(p: ThemePalette): void {
     this.horizonGroup.clear();
     this.clouds = [];

@@ -1,4 +1,13 @@
-import { BUILTIN_MAP_LIST, RESPAWN_PRESETS, RoomFullState, RoomSettings, SPEED_PRESETS, getMapById } from '@rouzrun/shared';
+import {
+  ALL_WEATHER_KINDS,
+  BUILTIN_MAP_LIST,
+  RESPAWN_PRESETS,
+  RoomFullState,
+  RoomSettings,
+  SPEED_PRESETS,
+  WEATHER_CONFIGS,
+  getMapById,
+} from '@rouzrun/shared';
 import { AudioManager } from '../audio/AudioManager.js';
 import { NetworkClient } from '../network/NetworkClient.js';
 import { renderMapThumbnailDataUrl } from './MapThumbnailRenderer.js';
@@ -11,7 +20,10 @@ export function renderLobbyUI(
   net: NetworkClient,
   audio: AudioManager,
   onLeave: () => void,
-  onOpenMapSelector?: (currentMapId: string, onSelect: (mapId: string) => void) => void
+  onOpenMapSelector?: (currentMapId: string, onSelect: (mapId: string) => void) => void,
+  onInspectPlayer?: (playerId: string | null) => void,
+  inspectedPlayerId?: string | null,
+  onOpenRecords?: (mapId: string) => void
 ): void {
   const me = room.players.find((p) => p.id === net.playerId);
   const isHost = room.hostId === net.playerId;
@@ -31,16 +43,16 @@ export function renderLobbyUI(
           Players (${room.players.length}/${room.settings.maxPlayers})
         </div>
 
-        <div style="display:flex;flex-direction:column;gap:6px;overflow-y:auto;max-height:46vh;">
+        <div style="display:flex;flex-direction:column;gap:6px;overflow-y:auto;max-height:42vh;">
           ${room.players
             .map(
               (p) => `
-            <div class="player-row">
+            <div class="player-row lob-inspect" data-pid="${p.id}" style="cursor:pointer;${inspectedPlayerId === p.id ? 'border-color:var(--accent-cyan);box-shadow:0 0 12px rgba(56,189,248,0.45);' : ''}">
               <div style="display:flex;align-items:center;gap:8px;">
                 <span style="width:12px;height:12px;border-radius:50%;background:${p.avatarColor};display:inline-block;"></span>
                 <div>
                   <b>${p.name}</b> ${p.isHost ? '👑' : ''} ${p.isSpectator ? '👁️' : ''}
-                  <div style="font-size:11px;color:var(--text-muted);">${p.pingMs}ms • ${p.ready ? '✅ Ready' : 'Waiting'}</div>
+                  <div style="font-size:11px;color:var(--text-muted);">${p.pingMs}ms • ${p.ready ? '✅ Ready' : 'Waiting'} • 🔍 Click to inspect</div>
                 </div>
               </div>
               ${
@@ -55,6 +67,11 @@ export function renderLobbyUI(
           `
             )
             .join('')}
+        </div>
+
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input class="field-input" id="lob-my-name" value="${me?.name ?? ''}" maxlength="18" placeholder="Plate / Name" style="padding:5px 8px;font-size:12px;"/>
+          <button class="btn btn-cyan btn-xs" id="lob-save-name">Update Plate</button>
         </div>
 
         <div style="margin-top:auto;display:grid;gap:8px;">
@@ -79,7 +96,12 @@ export function renderLobbyUI(
           <span class="hud-pill" style="font-size:13px;">🗺 <b>${room.track.name}</b> (${(curTrack.sizeCategory ?? 'small').toUpperCase()} • ${curTrack.routeLengthMeters ?? 550}m)</span>
           <span class="hud-pill" style="font-size:13px;">🎮 <b>${room.settings.gameMode.replace(/_/g, ' ').toUpperCase()}</b></span>
           <span class="hud-pill" style="font-size:13px;">⚡ Max <b>${room.settings.maxSpeedKmh} km/h</b> • Turbo <b>+${room.settings.turboSpeedBonusKmh}</b> (${room.settings.turboDurationSec}s)</span>
+          <span class="hud-pill" style="font-size:13px;">🌤 <b>${WEATHER_CONFIGS[room.activeWeather ?? room.settings.weather ?? 'sunny']?.label ?? 'Sunny'}</b></span>
           <span class="hud-pill" style="font-size:13px;">❤️ Respawns: <b>${room.settings.respawnsPerRound}</b>/rnd</span>
+          ${inspectedPlayerId ? `<button class="btn btn-cyan btn-xs" id="lob-cam-reset">🎥 Reset 3D View</button>` : ''}
+        </div>
+        <div style="font-size:11px;color:#e2e8f0;background:rgba(15,23,42,0.55);padding:3px 10px;border-radius:999px;">
+          🖱 Drag showroom to orbit • Scroll to zoom • Click any car to inspect
         </div>
       </div>
 
@@ -92,6 +114,11 @@ export function renderLobbyUI(
             ${
               isHost && onOpenMapSelector
                 ? `<button class="btn btn-cyan btn-xs" id="lob-pick-map" style="margin-top:4px;">🗺 Change Map (9)</button>`
+                : ''
+            }
+            ${
+              onOpenRecords
+                ? `<button class="btn btn-dark btn-xs" id="lob-rec-btn" style="margin-top:4px;">🏆 Records</button>`
                 : ''
             }
           </div>
@@ -173,12 +200,28 @@ export function renderLobbyUI(
             <label>AI Bots
               <input class="field-input" id="lob-bots" type="number" min="0" max="6" value="${room.settings.aiOpponents}" style="padding:5px;"/>
             </label>
+            <label>Weather
+              <select class="field-select" id="lob-weather" style="padding:5px;">
+                ${ALL_WEATHER_KINDS.map((wk) => `<option value="${wk}" ${(room.settings.weather ?? 'sunny') === wk ? 'selected' : ''}>${WEATHER_CONFIGS[wk].label}</option>`).join('')}
+              </select>
+            </label>
+            <label>Weather Mode
+              <select class="field-select" id="lob-wx-mode" style="padding:5px;">
+                <option value="fixed" ${(room.settings.weatherMode ?? 'fixed') === 'fixed' ? 'selected' : ''}>Fixed</option>
+                <option value="random" ${room.settings.weatherMode === 'random' ? 'selected' : ''}>Random Match</option>
+                <option value="random_per_round" ${room.settings.weatherMode === 'random_per_round' ? 'selected' : ''}>Random / Round</option>
+              </select>
+            </label>
           </div>
-          <div style="display:flex;gap:10px;font-size:11.5px;flex-wrap:wrap;">
+          <div style="display:flex;gap:8px;font-size:11.5px;flex-wrap:wrap;">
             <label><input type="checkbox" id="lob-pu" ${room.settings.powerUpsEnabled ? 'checked' : ''}/> Power-Ups</label>
             <label><input type="checkbox" id="lob-persist" ${room.settings.trapPersistence ? 'checked' : ''}/> Keep Traps</label>
-            <label><input type="checkbox" id="lob-nitro" ${room.settings.nitroEnabled ? 'checked' : ''}/> Turbo Enabled</label>
-            <label><input type="checkbox" id="lob-turborecharge" ${room.settings.turboRechargeEnabled ? 'checked' : ''}/> Recharge Pickups</label>
+            <label><input type="checkbox" id="lob-nitro" ${room.settings.nitroEnabled ? 'checked' : ''}/> Turbo</label>
+            <label><input type="checkbox" id="lob-turborecharge" ${room.settings.turboRechargeEnabled ? 'checked' : ''}/> Recharge</label>
+            <label><input type="checkbox" id="lob-wx-phys" ${(room.settings.weatherPhysicsEnabled ?? true) ? 'checked' : ''}/> Weather Grip</label>
+            <label><input type="checkbox" id="lob-vcol" ${(room.settings.vehicleCollisions ?? true) ? 'checked' : ''}/> Car Bumps</label>
+            <label><input type="checkbox" id="lob-tr-deadly" ${(room.settings.enableDeadlyTraps ?? true) ? 'checked' : ''}/> Deadly Traps</label>
+            <label><input type="checkbox" id="lob-tr-disrupt" ${(room.settings.enableDisruptionTraps ?? true) ? 'checked' : ''}/> Disruption Traps</label>
           </div>
         `
             : ''
@@ -243,6 +286,11 @@ export function renderLobbyUI(
     });
   });
 
+  container.querySelector('#lob-rec-btn')?.addEventListener('click', () => {
+    audio.playClick();
+    onOpenRecords?.(room.track.id);
+  });
+
   container.querySelectorAll('.lob-vote').forEach((btn) => {
     btn.addEventListener('click', () => {
       audio.playClick();
@@ -250,16 +298,40 @@ export function renderLobbyUI(
     });
   });
 
+  container.querySelectorAll('.lob-mute').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      net.socket.emit('room:mutePlayer', (btn as HTMLElement).dataset.id!);
+    });
+  });
+
   container.querySelectorAll('.lob-kick').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       net.socket.emit('room:kickPlayer', (btn as HTMLElement).dataset.id!);
     });
   });
 
-  container.querySelectorAll('.lob-mute').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      net.socket.emit('room:mutePlayer', (btn as HTMLElement).dataset.id!);
+  container.querySelectorAll('.lob-inspect').forEach((row) => {
+    row.addEventListener('click', () => {
+      audio.playClick();
+      const pid = (row as HTMLElement).dataset.pid!;
+      onInspectPlayer?.(inspectedPlayerId === pid ? null : pid);
     });
+  });
+
+  container.querySelector('#lob-cam-reset')?.addEventListener('click', () => {
+    audio.playClick();
+    onInspectPlayer?.(null);
+  });
+
+  container.querySelector('#lob-save-name')?.addEventListener('click', () => {
+    const val = (container.querySelector('#lob-my-name') as HTMLInputElement)?.value.trim();
+    if (val) {
+      audio.playClick();
+      net.socket.emit('room:updateName', val);
+      showToast(`License plate updated to "${val}"`, 'success');
+    }
   });
 
   if (isHost) {
@@ -314,6 +386,24 @@ export function renderLobbyUI(
     });
     container.querySelector('#lob-nitro')?.addEventListener('change', (e) => {
       pushSetting({ nitroEnabled: (e.target as HTMLInputElement).checked });
+    });
+    container.querySelector('#lob-weather')?.addEventListener('change', (e) => {
+      pushSetting({ weather: (e.target as HTMLSelectElement).value as RoomSettings['weather'] });
+    });
+    container.querySelector('#lob-wx-mode')?.addEventListener('change', (e) => {
+      pushSetting({ weatherMode: (e.target as HTMLSelectElement).value as RoomSettings['weatherMode'] });
+    });
+    container.querySelector('#lob-wx-phys')?.addEventListener('change', (e) => {
+      pushSetting({ weatherPhysicsEnabled: (e.target as HTMLInputElement).checked });
+    });
+    container.querySelector('#lob-vcol')?.addEventListener('change', (e) => {
+      pushSetting({ vehicleCollisions: (e.target as HTMLInputElement).checked });
+    });
+    container.querySelector('#lob-tr-deadly')?.addEventListener('change', (e) => {
+      pushSetting({ enableDeadlyTraps: (e.target as HTMLInputElement).checked });
+    });
+    container.querySelector('#lob-tr-disrupt')?.addEventListener('change', (e) => {
+      pushSetting({ enableDisruptionTraps: (e.target as HTMLInputElement).checked });
     });
   }
 

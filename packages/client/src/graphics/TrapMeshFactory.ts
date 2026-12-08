@@ -13,8 +13,21 @@ export interface TrapVisualRig {
   trajectoryLine?: THREE.Line;
 }
 
-function mat(color: string | number, roughness = 0.45, metalness = 0.1): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness, metalness });
+const tMatCache = new Map<string, THREE.MeshStandardMaterial>();
+function mat(color: string | number, roughness = 0.45, metalness = 0.1, emissive?: string, emissiveIntensity = 0): THREE.MeshStandardMaterial {
+  const key = `${color}_${roughness}_${metalness}_${emissive ?? ''}_${emissiveIntensity}`;
+  let m = tMatCache.get(key);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({
+      color,
+      roughness,
+      metalness,
+      emissive: emissive ? new THREE.Color(emissive) : new THREE.Color(0x000000),
+      emissiveIntensity,
+    });
+    tMatCache.set(key, m);
+  }
+  return m;
 }
 
 export function createTrapVisual(
@@ -57,24 +70,35 @@ export function createTrapVisual(
     }
 
     case 'spinning_blade': {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.18, 0.7), hazardMat);
-      rail.position.y = 0.1;
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(6.6, 0.16, 0.72), hazardMat);
+      rail.position.y = 0.08;
+      const motorL = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.5, 0.9), baseMat);
+      motorL.position.set(-3.1, 0.28, 0);
+      const motorR = motorL.clone();
+      motorR.position.x = 3.1;
       const bladeGroup = new THREE.Group();
-      bladeGroup.position.y = 0.85;
-      const disc = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 1.15, 0.16, 16), mat('#e2e8f0', 0.2, 0.7));
+      bladeGroup.position.y = 0.9;
+      const disc = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.18, 1.18, 0.14, 20),
+        mat('#f1f5f9', 0.18, 0.78)
+      );
       disc.rotation.x = Math.PI / 2;
-      const center = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.35, 0.28, 12), mat('#ff5722'));
+      const innerDanger = new THREE.Mesh(
+        new THREE.TorusGeometry(0.65, 0.09, 8, 18),
+        mat('#ef4444', 0.25, 0.2, '#ef4444', 0.45)
+      );
+      const center = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.3, 12), mat('#ff3d00'));
       center.rotation.x = Math.PI / 2;
-      bladeGroup.add(disc, center);
-      for (let i = 0; i < 8; i++) {
-        const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.42, 4), mat('#ff5722'));
-        const a = (i / 8) * Math.PI * 2;
-        tooth.position.set(Math.cos(a) * 1.22, Math.sin(a) * 1.22, 0);
+      bladeGroup.add(disc, innerDanger, center);
+      for (let i = 0; i < 12; i++) {
+        const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.42, 4), mat('#ff5722', 0.3, 0.4));
+        const a = (i / 12) * Math.PI * 2;
+        tooth.position.set(Math.cos(a) * 1.24, Math.sin(a) * 1.24, 0);
         tooth.rotation.z = a - Math.PI / 2;
         bladeGroup.add(tooth);
       }
       movingPart = bladeGroup;
-      root.add(rail, bladeGroup);
+      root.add(rail, motorL, motorR, bladeGroup);
       break;
     }
 
@@ -140,7 +164,7 @@ export function createTrapVisual(
     case 'wind_fan': {
       const stand = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.3, 1.2), baseMat);
       stand.position.y = 0.15;
-      const shroud = new THREE.Mesh(new THREE.TorusGeometry(1.3, 0.2, 10, 20), mat('#0288d1'));
+      const shroud = new THREE.Mesh(new THREE.TorusGeometry(1.3, 0.22, 12, 22), mat('#0288d1'));
       shroud.position.y = 1.55;
       const blades = new THREE.Group();
       blades.position.y = 1.55;
@@ -149,8 +173,19 @@ export function createTrapVisual(
         b.rotation.z = (i * Math.PI) / 2;
         blades.add(b);
       }
+      // Forward wind cone airflow streams matching directional cone (z+)
+      const windRibbons = new THREE.Group();
+      for (const sx of [-0.9, 0, 0.9]) {
+        const streak = new THREE.Mesh(
+          new THREE.BoxGeometry(0.12, 0.12, 6.0),
+          new THREE.MeshBasicMaterial({ color: '#bae6fd', transparent: true, opacity: 0.42 })
+        );
+        streak.position.set(sx, 1.25 + Math.abs(sx) * 0.25, 3.8);
+        windRibbons.add(streak);
+      }
       movingPart = blades;
-      root.add(stand, shroud, blades);
+      secondaryPart = windRibbons;
+      root.add(stand, shroud, blades, windRibbons);
       break;
     }
 
@@ -173,10 +208,15 @@ export function createTrapVisual(
     case 'collapsing_platform': {
       const frame = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.2, 5.2), hazardMat);
       frame.position.y = 0.06;
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.28, 4.8), mat('#ffa726'));
+      const magmaPit = new THREE.Mesh(
+        new THREE.BoxGeometry(4.7, 0.08, 4.7),
+        mat('#dc2626', 0.2, 0.1, '#ff5722', 0.85)
+      );
+      magmaPit.position.y = 0.05;
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.26, 4.8), mat('#ffa726'));
       deck.position.y = 0.22;
       movingPart = deck;
-      root.add(frame, deck);
+      root.add(frame, magmaPit, deck);
       break;
     }
 
@@ -387,6 +427,15 @@ export function createTrapVisual(
       deck.receiveShadow = true;
       const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.26, 6.42), mat('#fef3c7'));
       plank.add(deck, stripe);
+      for (const sx of [-2.85, 2.85]) {
+        const edgeSaw = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.95, 0.95, 0.14, 16),
+          mat('#ef4444', 0.2, 0.4, '#ef4444', 0.35)
+        );
+        edgeSaw.rotation.z = Math.PI / 2;
+        edgeSaw.position.set(sx, 0.72, 0);
+        root.add(edgeSaw);
+      }
       movingPart = plank;
       root.add(fulcrum, plank);
       break;
@@ -543,8 +592,14 @@ export function createTrapVisual(
     }
 
     case 'disappearing_tiles': {
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.16, 5.6), baseMat);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.16, 5.8), hazardMat);
       frame.position.y = 0.08;
+      // Glowing laser grid underneath exposed pit
+      for (let i = -2; i <= 2; i++) {
+        const l1 = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.08, 0.12), mat('#ef4444', 0.2, 0.1, '#ef4444', 0.9));
+        l1.position.set(0, 0.06, i * 1.05);
+        root.add(l1);
+      }
       const tiles = new THREE.Group();
       for (let ix = -1; ix <= 1; ix += 2) {
         for (let iz = -1; iz <= 1; iz += 2) {
@@ -573,18 +628,26 @@ export function createTrapVisual(
 
     case 'pinball_bumpers': {
       const group = new THREE.Group();
-      for (const [bx, bz, col] of [
-        [-1.6, -1.0, '#f43f5e'],
-        [1.6, -1.0, '#3b82f6'],
-        [0, 1.3, '#facc15'],
-      ] as Array<[number, number, string]>) {
-        const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.78, 0.9, 16), mat(col, 0.25, 0.2));
-        cap.position.set(bx, 0.45, bz);
+      for (const [bx, bz] of [
+        [-1.85, 0],
+        [0, 0.9],
+        [1.85, 0],
+      ] as Array<[number, number]>) {
+        const cap = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.92, 0.78, 1.05, 16),
+          mat('#ef4444', 0.25, 0.3, '#ef4444', 0.45)
+        );
+        cap.position.set(bx, 0.52, bz);
         cap.castShadow = true;
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.92, 0.15, 8, 18), mat('#ffffff'));
-        ring.rotation.x = Math.PI / 2;
-        ring.position.set(bx, 0.85, bz);
-        group.add(cap, ring);
+        const arcRing = new THREE.Mesh(
+          new THREE.TorusGeometry(0.9, 0.14, 8, 18),
+          mat('#a855f7', 0.2, 0.2, '#e879f9', 0.85)
+        );
+        arcRing.rotation.x = Math.PI / 2;
+        arcRing.position.set(bx, 0.95, bz);
+        const coilTip = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 8), mat('#fef08a', 0.2, 0.1, '#facc15', 0.9));
+        coilTip.position.set(bx, 1.25, bz);
+        group.add(cap, arcRing, coilTip);
       }
       movingPart = group;
       root.add(group);
@@ -631,20 +694,46 @@ export function createTrapVisual(
     }
 
     case 'railroad_crossing': {
+      const railBed = new THREE.Mesh(new THREE.BoxGeometry(11.0, 0.08, 2.4), mat('#334155'));
+      railBed.position.y = 0.04;
+      for (const rz of [-0.75, 0.75]) {
+        const trackSteel = new THREE.Mesh(new THREE.BoxGeometry(11.0, 0.1, 0.16), mat('#cbd5e1', 0.25, 0.7));
+        trackSteel.position.set(0, 0.1, rz);
+        root.add(trackSteel);
+      }
       const postL = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 2.2, 10), baseMat);
-      postL.position.set(-2.9, 1.1, 0);
+      postL.position.set(-4.3, 1.1, 0);
       const postR = postL.clone();
-      postR.position.x = 2.9;
+      postR.position.x = 4.3;
       const barPivot = new THREE.Group();
-      barPivot.position.set(-2.9, 1.65, 0);
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(5.8, 0.24, 0.24), hazardMat);
-      bar.position.x = 2.9;
+      barPivot.position.set(-4.3, 1.65, 0);
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(8.6, 0.24, 0.24), hazardMat);
+      bar.position.x = 4.3;
       barPivot.add(bar);
       warningMat = new THREE.MeshBasicMaterial({ color: '#ef4444' });
-      const light = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), warningMat);
-      light.position.set(-2.9, 2.3, 0);
+      const light = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 10), warningMat);
+      light.position.set(-4.3, 2.35, 0);
+
+      // Visible 3D Cartoon Express Locomotive (synced to projectilePos!)
+      const train = new THREE.Group();
+      const locoBody = new THREE.Mesh(new THREE.BoxGeometry(4.8, 1.7, 2.2), mat('#ef4444', 0.3, 0.2));
+      locoBody.position.y = 0.95;
+      locoBody.castShadow = true;
+      const boiler = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 2.6, 14), mat('#1e293b', 0.35, 0.4));
+      boiler.rotation.z = Math.PI / 2;
+      boiler.position.set(1.1, 1.1, 0);
+      const cab = new THREE.Mesh(new THREE.BoxGeometry(1.9, 2.1, 2.25), mat('#facc15', 0.3, 0.2));
+      cab.position.set(-1.3, 1.25, 0);
+      const stack = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.22, 0.8, 10), mat('#1e293b'));
+      stack.position.set(1.8, 2.15, 0);
+      const headlight = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 8), mat('#fffbeb', 0.1, 0, '#fef08a', 0.9));
+      headlight.position.set(2.45, 1.1, 0);
+      train.add(locoBody, boiler, cab, stack, headlight);
+      train.visible = false;
+      projectileMesh = train;
+
       movingPart = barPivot;
-      root.add(postL, postR, barPivot, light);
+      root.add(railBed, postL, postR, barPivot, light, train);
       break;
     }
 
@@ -672,6 +761,11 @@ export function createTrapVisual(
       bridge.position.z = 2.7;
       bridge.receiveShadow = true;
       leafPivot.add(bridge);
+      for (let i = -2; i <= 2; i++) {
+        const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.9, 4), mat('#ef4444', 0.2, 0.4, '#ef4444', 0.35));
+        tooth.position.set(i * 1.1, 0.55, 5.2);
+        leafPivot.add(tooth);
+      }
       movingPart = leafPivot;
       root.add(hinge, leafPivot);
       break;
@@ -705,19 +799,34 @@ export function createTrapVisual(
     }
   }
 
-  // Danger zone indicator ring
+  // Danger / Effect zone indicator ring (shapes + color distinguish deadly vs disruption traps)
+  const isDeadly = def.lethality === 'deadly';
+  const ringColor = isDeadly ? '#ef4444' : def.accentColor;
   const dangerRing = new THREE.Mesh(
-    new THREE.RingGeometry(Math.max(0.5, def.dangerRadius - 0.18), def.dangerRadius, 28),
+    new THREE.RingGeometry(Math.max(0.5, def.dangerRadius - (isDeadly ? 0.24 : 0.16)), def.dangerRadius, isDeadly ? 28 : 24),
     new THREE.MeshBasicMaterial({
-      color: def.accentColor,
+      color: ringColor,
       transparent: true,
-      opacity: options?.showGuides ? 0.5 : 0.18,
+      opacity: options?.showGuides ? (isDeadly ? 0.68 : 0.48) : isDeadly ? 0.24 : 0.12,
       side: THREE.DoubleSide,
     })
   );
   dangerRing.rotation.x = -Math.PI / 2;
   dangerRing.position.y = 0.06;
   root.add(dangerRing);
+
+  if (isDeadly) {
+    // Non-color danger signifier: 4 cardinal warning chevron spikes on the danger perimeter
+    for (let i = 0; i < 4; i++) {
+      const a = (i * Math.PI) / 2;
+      const spike = new THREE.Mesh(
+        new THREE.ConeGeometry(0.2, 0.45, 4),
+        mat('#ef4444', 0.25, 0.1, '#ef4444', 0.4)
+      );
+      spike.position.set(Math.cos(a) * (def.dangerRadius * 0.92), 0.24, Math.sin(a) * (def.dangerRadius * 0.92));
+      root.add(spike);
+    }
+  }
 
   // Ownership ring
   const ownerRing = new THREE.Mesh(
@@ -820,8 +929,8 @@ export function updateTrapVisualAnimation(
       break;
     case 'spinning_blade':
       if (rig.movingPart) {
-        rig.movingPart.position.x = Math.sin(t * 2.1) * 3.0;
-        rig.movingPart.rotation.z = t * 9.0;
+        rig.movingPart.position.x = Math.sin(t * 2.1) * 2.9;
+        rig.movingPart.rotation.z = t * 11.0;
       }
       break;
     case 'wrecking_ball':
@@ -838,14 +947,19 @@ export function updateTrapVisualAnimation(
       break;
     case 'laser_barrier':
       if (rig.movingPart) {
-        rig.movingPart.position.x = Math.sin(t * 2.2) * 2.8;
+        rig.movingPart.position.x = Math.sin(t * 2.2) * 2.4;
         if (rig.warningMat) {
-          rig.warningMat.opacity = dyn?.state === 'active' ? 0.95 : dyn?.state === 'warning' ? 0.45 : 0.1;
+          rig.warningMat.opacity = dyn?.state === 'active' ? 0.98 : dyn?.state === 'warning' ? 0.35 + Math.sin(timeSec * 28) * 0.2 : 0.08;
         }
       }
       break;
     case 'wind_fan':
-      if (rig.movingPart) rig.movingPart.rotation.z = timeSec * 11;
+      if (rig.movingPart) rig.movingPart.rotation.z = timeSec * 12;
+      if (rig.secondaryPart) {
+        rig.secondaryPart.children.forEach((c, idx) => {
+          c.position.z = 2.2 + ((timeSec * 8 + idx * 1.4) % 4.2);
+        });
+      }
       break;
     case 'spring_launcher':
       if (rig.movingPart) {
@@ -991,7 +1105,7 @@ export function updateTrapVisualAnimation(
     case 'mini_tornado':
       if (rig.movingPart) {
         rig.movingPart.rotation.y = timeSec * 7.5;
-        rig.movingPart.position.x = Math.sin(t * 1.8) * 2.4;
+        rig.movingPart.position.x = Math.sin(t * 1.7) * 2.4;
       }
       break;
     case 'bouncy_road_trap':
@@ -1005,6 +1119,18 @@ export function updateTrapVisualAnimation(
       }
       if (rig.warningMat) {
         rig.warningMat.color.set(Math.sin(timeSec * 14) > 0 ? '#ef4444' : '#7f1d1d');
+      }
+      if (rig.projectileMesh) {
+        if (dyn?.projectileActive && dyn.projectilePos) {
+          rig.projectileMesh.visible = true;
+          const dx = dyn.projectilePos.x - worldPos.x;
+          const dz = dyn.projectilePos.z - worldPos.z;
+          const c = Math.cos(-worldRotY);
+          const s = Math.sin(-worldRotY);
+          rig.projectileMesh.position.set(dx * c + dz * s, 0, -dx * s + dz * c);
+        } else {
+          rig.projectileMesh.visible = false;
+        }
       }
       break;
     case 'foam_blaster':

@@ -1,5 +1,5 @@
 import { ALL_GADGET_IDS } from './gadgets.js';
-import { TrapId, RoomSettings, RoomPreset } from '../types/game.js';
+import { TrapId, TrapLethality, RoomSettings, RoomPreset } from '../types/game.js';
 
 export interface TrapDefinition {
   id: TrapId;
@@ -7,6 +7,9 @@ export interface TrapDefinition {
   name: string;
   description: string;
   tier: 'basic' | 'medium' | 'powerful' | 'extreme';
+  lethality: TrapLethality;
+  lethalComponent?: string;
+  counterplay: string;
   cost: number;
   dangerLevel: 1 | 2 | 3 | 4 | 5;
   /** Footprint radius on track surface (meters) */
@@ -33,6 +36,256 @@ export interface TrapDefinition {
   /** Funny comic popup on hit */
   hitWord: string;
 }
+
+export const DEADLY_TRAP_IDS: readonly TrapId[] = [
+  'rotating_hammer',
+  'spinning_blade',
+  'wrecking_ball',
+  'hydraulic_crusher',
+  'laser_barrier',
+  'explosive_mine',
+  'rolling_boulder',
+  'pendulum_arm',
+  'thunder_cloud',
+  'railroad_crossing',
+  'popup_pillars',
+  'punching_floor',
+  'color_ball_cannon',
+  'bowling_alley',
+  'domino_chain',
+  'collapsing_platform',
+  'disappearing_tiles',
+  'moving_drawbridge',
+  'seesaw_road',
+  'pinball_bumpers',
+] as const;
+
+export const DISRUPTION_TRAP_IDS: readonly TrapId[] = [
+  'wind_fan',
+  'boxing_glove',
+  'water_cannon',
+  'oil_spill',
+  'ice_generator',
+  'sticky_slime',
+  'magnetic_pull',
+  'giant_vacuum',
+  'mini_tornado',
+  'reverse_controls',
+  'rotating_turntable',
+  'bouncy_road_trap',
+  'spring_launcher',
+  'moving_wall',
+  'rotating_road',
+  'reverse_conveyor',
+  'anti_gravity',
+  'teleport_portal',
+  'giant_bubble',
+  'foam_blaster',
+] as const;
+
+export type RawTrapDefinition = Omit<TrapDefinition, 'lethality' | 'lethalComponent' | 'counterplay'>;
+
+export const TRAP_META_MAP: Record<
+  TrapId,
+  {
+    lethality: TrapLethality;
+    lethalComponent?: string;
+    counterplay: string;
+    nameOverride?: string;
+    descOverride?: string;
+  }
+> = {
+  rotating_hammer: {
+    lethality: 'deadly',
+    lethalComponent: 'Swinging heavy hammer head (center post is safe)',
+    counterplay: 'Time your pass through the open arc opposite the spinning mallet head.',
+  },
+  spinning_blade: {
+    lethality: 'deadly',
+    lethalComponent: 'Gliding sawtooth steel disc (floor rail is safe)',
+    counterplay: 'Steer around the sliding blade side or hop cleanly over low tracks.',
+  },
+  wrecking_ball: {
+    lethality: 'deadly',
+    lethalComponent: 'Swinging iron ball sphere (side gantry & top beam are safe)',
+    counterplay: 'Read the pendulum rhythm and pass on the opposite lane during its upswing.',
+  },
+  hydraulic_crusher: {
+    lethality: 'deadly',
+    lethalComponent: 'Closing smash press block during active downstroke only',
+    counterplay: 'Cross during green/idle raised phase; back off on amber warning flash.',
+  },
+  laser_barrier: {
+    lethality: 'deadly',
+    lethalComponent: 'Active high-energy laser beam segment (emitters & warning phase safe)',
+    counterplay: 'Slip through when the emitters cycle off or switch around the sliding rail.',
+  },
+  explosive_mine: {
+    lethality: 'deadly',
+    lethalComponent: 'Armed blast sphere after warning beep fuse',
+    counterplay: 'Hop with Space, skirt outside trigger ring, or trigger fuse then dodge out.',
+  },
+  rolling_boulder: {
+    lethality: 'deadly',
+    lethalComponent: 'Rolling spiked boulder sphere projectile only',
+    counterplay: 'Hug the clean side lane once the top chute telegraphs a boulder launch.',
+  },
+  pendulum_arm: {
+    lethality: 'deadly',
+    lethalComponent: 'Swinging axe head blade at beam tip (overhead pivot safe)',
+    counterplay: 'Wait half a beat for the axe head to sweep outward before accelerating past.',
+  },
+  thunder_cloud: {
+    lethality: 'deadly',
+    lethalComponent: 'Active lightning strike column below storm cloud after warning flash',
+    counterplay: 'Steer away from the bright yellow warning circle before the bolt hits.',
+  },
+  railroad_crossing: {
+    lethality: 'deadly',
+    lethalComponent: 'Moving express train locomotive chassis (gates & rails safe)',
+    counterplay: 'Stop or turbo-clear before the flashing red bells finish their 1.0s warning.',
+  },
+  popup_pillars: {
+    lethality: 'deadly',
+    lethalComponent: 'Extended spiked steel pillars during active wave',
+    counterplay: 'Pick the lowered alternate lane or hop early with Space.',
+  },
+  punching_floor: {
+    lethality: 'deadly',
+    lethalComponent: 'Slamming crusher floor piston during active thrust',
+    counterplay: 'Watch the pulsing crimson floor grid warning and steer around the pad.',
+  },
+  color_ball_cannon: {
+    lethality: 'deadly',
+    lethalComponent: 'Fired high-energy plasma siege shell only (cannon mount safe)',
+    counterplay: 'Time your pass between cannon firing bursts or hug behind the barrel.',
+  },
+  bowling_alley: {
+    lethality: 'deadly',
+    lethalComponent: 'Heavy rolling strike sphere projectile only',
+    counterplay: 'Stay outside the center pin chute when the warning lane lights flash.',
+  },
+  domino_chain: {
+    lethality: 'deadly',
+    lethalComponent: 'Heavy falling slab crush wave during active collapse',
+    counterplay: 'Avoid bumping the trigger stone or skirt cleanly around the falling path.',
+  },
+  collapsing_platform: {
+    lethality: 'deadly',
+    lethalComponent: 'Open magma pit beneath collapsed grate during active drop',
+    counterplay: 'Carry speed across before the 0.45s shake expires or steer onto solid road.',
+    nameOverride: 'Magma Trapdoor Pit',
+    descOverride: 'Shakes briefly then drops open over an incandescent magma hazard before closing!',
+  },
+  disappearing_tiles: {
+    lethality: 'deadly',
+    lethalComponent: 'Exposed laser disintegrator grid while checker deck is vanished',
+    counterplay: 'Cross only when the solid glowing tiles are materialized.',
+    nameOverride: 'Laser-Grid Disintegrator',
+    descOverride: 'Tiles phase out on a predictable rhythm, exposing a deadly laser pit below.',
+  },
+  moving_drawbridge: {
+    lethality: 'deadly',
+    lethalComponent: 'Raised razor-spike teeth beam during open bridge phase',
+    counterplay: 'Drive smoothly while lowered or ramp cleanly once teeth retract.',
+    nameOverride: 'Razor Jaw Drawbridge',
+    descOverride: 'Split bridge snaps up jagged razor teeth during active opening intervals.',
+  },
+  seesaw_road: {
+    lethality: 'deadly',
+    lethalComponent: 'Spinning circular saw blades mounted at the tipped outer trench',
+    counterplay: 'Keep balanced near the center fulcrum where the deck stays safe.',
+    nameOverride: 'Saw-Pit Seesaw',
+    descOverride: 'Tipping plank flanked by spinning pit saws that slice reckless over-steerers.',
+  },
+  pinball_bumpers: {
+    lethality: 'deadly',
+    lethalComponent: 'Electrified high-voltage Tesla ring cores',
+    counterplay: 'Thread cleanly between the glowing red/violet Tesla cores.',
+    nameOverride: 'Tesla Arc Bumpers',
+    descOverride: 'High-voltage Tesla coil bumpers discharging lethal arcs on direct contact.',
+  },
+  wind_fan: {
+    lethality: 'disruption',
+    counterplay: 'Counter-steer slightly into the directional wind stream or use boost.',
+  },
+  boxing_glove: {
+    lethality: 'disruption',
+    counterplay: 'Bait the warning wind-up glove punch then zip past while it retracts.',
+  },
+  water_cannon: {
+    lethality: 'disruption',
+    counterplay: 'Hold steady throttle and counter-steer against the directional water jet.',
+  },
+  oil_spill: {
+    lethality: 'disruption',
+    counterplay: 'Keep steering straight, ease throttle gently, or use an Anti-Slip Mat.',
+  },
+  ice_generator: {
+    lethality: 'disruption',
+    counterplay: 'Brake before entering the ice patch and steer smoothly without hard jerks.',
+  },
+  sticky_slime: {
+    lethality: 'disruption',
+    counterplay: 'Hop over the sludge with Space or burn a short burst of Turbo.',
+  },
+  magnetic_pull: {
+    lethality: 'disruption',
+    counterplay: 'Drive near the outer edge at steady speed or boost clear of its pull.',
+  },
+  giant_vacuum: {
+    lethality: 'disruption',
+    counterplay: 'Stay outside the front intake mouth or use Turbo to break suction.',
+  },
+  mini_tornado: {
+    lethality: 'disruption',
+    counterplay: 'Predict its slow lateral sway and steer clean to the opposite lane.',
+  },
+  reverse_controls: {
+    lethality: 'disruption',
+    counterplay: 'Stay calm for 3.2s and invert A/D gently until the dizzy ring clears.',
+  },
+  rotating_turntable: {
+    lethality: 'disruption',
+    counterplay: 'Counter-steer gently with the spinning plate and exit along your line.',
+  },
+  bouncy_road_trap: {
+    lethality: 'disruption',
+    counterplay: 'Align straight before the bouncy mat so suspension hops stay controllable.',
+  },
+  spring_launcher: {
+    lethality: 'disruption',
+    counterplay: 'Use mid-air control to line up landings; your forward speed stays intact!',
+  },
+  moving_wall: {
+    lethality: 'disruption',
+    counterplay: 'Slide through the open lane behind the traversing bumper block.',
+  },
+  rotating_road: {
+    lethality: 'disruption',
+    counterplay: 'Counter-rotate smoothly or drive across the low-spin center.',
+  },
+  reverse_conveyor: {
+    lethality: 'disruption',
+    counterplay: 'Keep full throttle or Turbo down the lane (or hop briefly over treads).',
+  },
+  anti_gravity: {
+    lethality: 'disruption',
+    counterplay: 'Hold steady wheel alignment and enjoy the moon-hop arc cleanly.',
+  },
+  teleport_portal: {
+    lethality: 'disruption',
+    counterplay: 'Steer outside the narrow purple portal arch to preserve track lead.',
+  },
+  giant_bubble: {
+    lethality: 'disruption',
+    counterplay: 'Ride out the brief soft float until the bubble pops cleanly ahead.',
+  },
+  foam_blaster: {
+    lethality: 'disruption',
+    counterplay: 'Watch the road ahead while corner bubbles fade away cleanly in 2.8s.',
+  },
+};
 
 export const ALL_TRAP_IDS: TrapId[] = [
   'rotating_hammer',
@@ -77,7 +330,7 @@ export const ALL_TRAP_IDS: TrapId[] = [
   'bowling_alley',
 ];
 
-export const TRAP_REGISTRY: Record<TrapId, TrapDefinition> = {
+const RAW_TRAP_REGISTRY: Record<TrapId, RawTrapDefinition> = {
   rotating_hammer: {
     id: 'rotating_hammer',
     number: 1,
@@ -920,6 +1173,23 @@ export const TRAP_REGISTRY: Record<TrapId, TrapDefinition> = {
   },
 };
 
+export const TRAP_REGISTRY: Record<TrapId, TrapDefinition> = Object.fromEntries(
+  (Object.entries(RAW_TRAP_REGISTRY) as Array<[TrapId, RawTrapDefinition]>).map(([id, raw]) => {
+    const meta = TRAP_META_MAP[id];
+    return [
+      id,
+      {
+        ...raw,
+        name: meta.nameOverride ?? raw.name,
+        description: meta.descOverride ?? raw.description,
+        lethality: meta.lethality,
+        lethalComponent: meta.lethalComponent,
+        counterplay: meta.counterplay,
+      },
+    ];
+  })
+) as Record<TrapId, TrapDefinition>;
+
 export function createPresetSettings(
   preset: RoomPreset,
   mapId = 'sky_islands'
@@ -968,6 +1238,12 @@ export function createPresetSettings(
     isPublic: true,
     aiOpponents: 0,
     suddenDeath: false,
+    weather: 'sunny',
+    weatherMode: 'fixed',
+    weatherPhysicsEnabled: true,
+    weatherIntensity: 0.75,
+    enableDeadlyTraps: true,
+    enableDisruptionTraps: true,
   };
 
   switch (preset) {

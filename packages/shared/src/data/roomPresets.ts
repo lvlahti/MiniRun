@@ -141,6 +141,32 @@ export function sanitizeRoomSettings(
   }
   if (typeof patch.suddenDeath === 'boolean') s.suddenDeath = patch.suddenDeath;
 
+  const validWeathers = ['sunny', 'rainy', 'snowy', 'foggy', 'sunset', 'cloudy', 'night'] as const;
+  if (patch.weather && (validWeathers as readonly string[]).includes(patch.weather)) {
+    s.weather = patch.weather;
+  }
+  if (
+    patch.weatherMode === 'fixed' ||
+    patch.weatherMode === 'random' ||
+    patch.weatherMode === 'random_per_round'
+  ) {
+    s.weatherMode = patch.weatherMode;
+  }
+  if (typeof patch.weatherPhysicsEnabled === 'boolean') {
+    s.weatherPhysicsEnabled = patch.weatherPhysicsEnabled;
+  }
+  if (typeof patch.weatherIntensity === 'number') {
+    s.weatherIntensity = Math.max(0.2, Math.min(1.0, Number(patch.weatherIntensity)));
+  }
+  if (typeof patch.enableDeadlyTraps === 'boolean') s.enableDeadlyTraps = patch.enableDeadlyTraps;
+  if (typeof patch.enableDisruptionTraps === 'boolean') {
+    s.enableDisruptionTraps = patch.enableDisruptionTraps;
+  }
+  // Never leave both deadly and disruption disabled in competitive draft settings
+  if (!s.enableDeadlyTraps && !s.enableDisruptionTraps) {
+    s.enableDisruptionTraps = true;
+  }
+
   return s;
 }
 

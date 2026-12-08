@@ -1,8 +1,19 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { VEHICLE_CATALOG, VEHICLE_SCALE, VehicleCustomization, WheelStyle } from '@rouzrun/shared';
+import {
+  LIGHT_BRAKE,
+  LIGHT_HAZARD,
+  LIGHT_HEADLIGHTS,
+  LIGHT_LEFT,
+  LIGHT_REVERSE,
+  LIGHT_RIGHT,
+  VEHICLE_CATALOG,
+  VEHICLE_SCALE,
+  VehicleCustomization,
+  WheelStyle,
+} from '@rouzrun/shared';
 import { getNumberDecalTexture } from './Textures.js';
-
+import { createRearLicensePlateMesh, updateRearLicensePlateMesh } from './LicensePlateSystem.js';
 import { VehicleFlagInstance, attachOrUpdateVehicleFlag } from './FlagClothSystem.js';
 
 export interface VehicleRig {
@@ -10,6 +21,8 @@ export interface VehicleRig {
   bodyGroup: THREE.Group;
   flagAnchor: THREE.Group;
   flagInstance: VehicleFlagInstance | null;
+  plateAnchor: THREE.Group;
+  plateMesh: THREE.Group;
   wheels: THREE.Group[];
   wheelMounts: THREE.Group[];
   wheelRestY: number[];
@@ -19,6 +32,12 @@ export interface VehicleRig {
   shieldMesh: THREE.Mesh;
   nitroFlames: THREE.Mesh[];
   brakeLights: THREE.Mesh[];
+  headlights: THREE.Mesh[];
+  reverseLights: THREE.Mesh[];
+  leftSignals: THREE.Mesh[];
+  rightSignals: THREE.Mesh[];
+  headlightSpot?: THREE.SpotLight;
+  headlightBeam?: THREE.Mesh;
 }
 
 function cuteMat(
@@ -802,10 +821,58 @@ export function createVehicleMesh(custom: VehicleCustomization): VehicleRig {
     }
   }
 
-  // Cute round rosy taillights + rounded dual exhausts
-  const blMat = new THREE.MeshBasicMaterial({ color: '#ff3b5c' });
+  // Cute round rosy taillights, crisp reverse lights, amber turn signals & rounded dual exhausts
+  const blMat = new THREE.MeshStandardMaterial({
+    color: '#ef4444',
+    emissive: '#ef4444',
+    emissiveIntensity: 0.25,
+    roughness: 0.2,
+  });
+  const revMat = new THREE.MeshStandardMaterial({
+    color: '#e2e8f0',
+    emissive: '#ffffff',
+    emissiveIntensity: 0.0,
+    roughness: 0.2,
+  });
+  const sigLeftMat = new THREE.MeshStandardMaterial({
+    color: '#f59e0b',
+    emissive: '#f59e0b',
+    emissiveIntensity: 0.0,
+    roughness: 0.25,
+  });
+  const sigRightMat = sigLeftMat.clone();
+  const hlMat = new THREE.MeshStandardMaterial({
+    color: '#fffbeb',
+    emissive: '#fef08a',
+    emissiveIntensity: 0.35,
+    roughness: 0.15,
+  });
+
   const brakeLights: THREE.Mesh[] = [];
+  const reverseLights: THREE.Mesh[] = [];
+  const leftSignals: THREE.Mesh[] = [];
+  const rightSignals: THREE.Mesh[] = [];
+  const headlights: THREE.Mesh[] = [];
   const nitroFlames: THREE.Mesh[] = [];
+
+  // Integrated glowing headlights + front corner turn signals
+  const hlZ = Math.max(0.85, (def.length / VEHICLE_SCALE) * 0.44);
+  for (const sx of [-0.56, 0.56]) {
+    const hl = new THREE.Mesh(new THREE.SphereGeometry(0.16, 12, 10), hlMat);
+    hl.scale.set(1, 1, 0.5);
+    hl.position.set(sx, 0.7, hlZ);
+    headlights.push(hl);
+    bodyGroup.add(hl);
+
+    const fSig = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.12, 0.12),
+      sx < 0 ? sigRightMat : sigLeftMat
+    );
+    fSig.position.set(sx * 1.42, 0.68, hlZ - 0.12);
+    if (sx < 0) rightSignals.push(fSig);
+    else leftSignals.push(fSig);
+    bodyGroup.add(fSig);
+  }
 
   for (const sx of [-0.56, 0.56]) {
     const blBezel = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.1, 14), secMat);
@@ -816,6 +883,20 @@ export function createVehicleMesh(custom: VehicleCustomization): VehicleRig {
     bl.position.set(sx, 0.68, zBack - 0.16);
     brakeLights.push(bl);
     bodyGroup.add(blBezel, bl);
+
+    const rev = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.11, 0.08), revMat);
+    rev.position.set(sx * 0.64, 0.68, zBack - 0.14);
+    reverseLights.push(rev);
+    bodyGroup.add(rev);
+
+    const rSig = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.12, 0.09),
+      sx < 0 ? sigRightMat : sigLeftMat
+    );
+    rSig.position.set(sx * 1.38, 0.68, zBack - 0.12);
+    if (sx < 0) rightSignals.push(rSig);
+    else leftSignals.push(rSig);
+    bodyGroup.add(rSig);
 
     const pipe = new THREE.Mesh(
       new THREE.CylinderGeometry(0.11, 0.13, 0.36, 12),
@@ -909,11 +990,41 @@ export function createVehicleMesh(custom: VehicleCustomization): VehicleRig {
     true
   );
 
+  // Personalized 3D Rear License Plate mounted firmly onto bodyGroup
+  const plateAnchor = new THREE.Group();
+  const pOff = def.plateMountOffset ?? { x: 0, y: 0.38, z: -1.3 };
+  plateAnchor.position.set(
+    pOff.x / VEHICLE_SCALE,
+    pOff.y / VEHICLE_SCALE,
+    Math.min(zBack - 0.22, pOff.z / VEHICLE_SCALE)
+  );
+  const plateMesh = createRearLicensePlateMesh(custom.licensePlate || 'Driver');
+  plateAnchor.add(plateMesh);
+  bodyGroup.add(plateAnchor);
+
+  // Lightweight local-only headlight beam cone (subtle ground glow without multi-vehicle light cost)
+  const headlightBeam = new THREE.Mesh(
+    new THREE.ConeGeometry(2.4, 8.5, 14, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: '#fef9c3',
+      transparent: true,
+      opacity: 0.11,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  headlightBeam.rotation.x = -Math.PI / 2 + 0.08;
+  headlightBeam.position.set(0, 0.58, hlZ + 4.2);
+  headlightBeam.visible = false;
+  bodyGroup.add(headlightBeam);
+
   return {
     root,
     bodyGroup,
     flagAnchor,
     flagInstance,
+    plateAnchor,
+    plateMesh,
     wheels,
     wheelMounts,
     wheelRestY,
@@ -923,5 +1034,58 @@ export function createVehicleMesh(custom: VehicleCustomization): VehicleRig {
     shieldMesh,
     nitroFlames,
     brakeLights,
+    headlights,
+    reverseLights,
+    leftSignals,
+    rightSignals,
+    headlightBeam,
   };
+}
+
+export function syncVehiclePlateAndLights(
+  rig: VehicleRig,
+  username: string,
+  lightFlags: number,
+  timeSec: number,
+  isLocal: boolean,
+  dynamicLightingEnabled = true
+): void {
+  updateRearLicensePlateMesh(rig.plateMesh, username);
+
+  const headsOn = (lightFlags & LIGHT_HEADLIGHTS) !== 0;
+  const brakeOn = (lightFlags & LIGHT_BRAKE) !== 0;
+  const revOn = (lightFlags & LIGHT_REVERSE) !== 0;
+  const hazOn = (lightFlags & LIGHT_HAZARD) !== 0;
+  const blinkPulse = Math.floor(timeSec * 2.4) % 2 === 0;
+  const leftOn = ((lightFlags & LIGHT_LEFT) !== 0 || hazOn) && blinkPulse;
+  const rightOn = ((lightFlags & LIGHT_RIGHT) !== 0 || hazOn) && blinkPulse;
+
+  for (const h of rig.headlights) {
+    const m = h.material as THREE.MeshStandardMaterial;
+    m.emissiveIntensity = headsOn ? 1.85 : 0.25;
+  }
+  if (rig.headlightBeam) {
+    rig.headlightBeam.visible = headsOn && isLocal && dynamicLightingEnabled;
+  }
+  if (rig.headlightSpot) {
+    rig.headlightSpot.intensity = headsOn && isLocal && dynamicLightingEnabled ? 3.2 : 0;
+  }
+  for (const b of rig.brakeLights) {
+    const m = b.material as THREE.MeshStandardMaterial;
+    if (m.emissive) {
+      m.emissiveIntensity = brakeOn ? 2.2 : headsOn ? 0.55 : 0.12;
+    }
+  }
+  for (const r of rig.reverseLights) {
+    const m = r.material as THREE.MeshStandardMaterial;
+    m.emissiveIntensity = revOn ? 2.0 : 0.0;
+  }
+  for (const s of rig.leftSignals) {
+    const m = s.material as THREE.MeshStandardMaterial;
+    m.emissiveIntensity = leftOn ? 2.2 : 0.0;
+  }
+  for (const s of rig.rightSignals) {
+    const m = s.material as THREE.MeshStandardMaterial;
+    m.emissiveIntensity = rightOn ? 2.2 : 0.0;
+  }
 }

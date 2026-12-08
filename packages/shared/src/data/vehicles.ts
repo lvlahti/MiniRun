@@ -26,6 +26,8 @@ export interface VehicleModelDefinition {
   wheelRadius: number;
   /** Rear flagpole mount local offset before VEHICLE_SCALE */
   flagMountOffset: Vec3;
+  /** Rear license plate mount local offset after VEHICLE_SCALE */
+  plateMountOffset?: Vec3;
   /** Tight competitive parity multipliers (+/- 1.5% max) */
   topSpeedBias: number;
   accelBias: number;
@@ -435,6 +437,17 @@ export const VEHICLE_CATALOG: Record<VehicleModelId, VehicleModelDefinition> = O
         y: Number((v.flagMountOffset.y * VEHICLE_SCALE).toFixed(3)),
         z: Number((v.flagMountOffset.z * VEHICLE_SCALE).toFixed(3)),
       },
+      plateMountOffset: v.plateMountOffset
+        ? {
+            x: Number((v.plateMountOffset.x * VEHICLE_SCALE).toFixed(3)),
+            y: Number((v.plateMountOffset.y * VEHICLE_SCALE).toFixed(3)),
+            z: Number((v.plateMountOffset.z * VEHICLE_SCALE).toFixed(3)),
+          }
+        : {
+            x: 0,
+            y: Number((Math.max(0.38, v.wheelRadius * 0.9 + 0.14) * VEHICLE_SCALE).toFixed(3)),
+            z: Number((-(v.length * 0.5 + 0.08) * VEHICLE_SCALE).toFixed(3)),
+          },
     },
   ])
 ) as Record<VehicleModelId, VehicleModelDefinition>;

@@ -470,59 +470,52 @@ export function openSettingsModal(
         </div>
         <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:13px;">
           <label style="display:flex;align-items:center;gap:6px;">
-            <input type="checkbox" id="set-redmotion" ${engine.camCtrl.reducedMotion ? 'checked' : ''}/> Reduced Camera Motion
+            <input type="checkbox" id="set-redmotion" ${engine.camCtrl.reducedMotion ? 'checked' : ''}/> Reduced Motion
           </label>
           <label style="display:flex;align-items:center;gap:6px;">
             <input type="checkbox" id="set-cinefall" ${engine.camCtrl.cinematicFallsEnabled ? 'checked' : ''}/> Cinematic Void Falls
           </label>
           <label style="display:flex;align-items:center;gap:6px;">
-            <input type="checkbox" id="set-cineslow" ${engine.camCtrl.cinematicSlowMoEnabled ? 'checked' : ''}/> Dramatic Fall Slow-Mo
+            <input type="checkbox" id="set-cineslow" ${engine.camCtrl.cinematicSlowMoEnabled ? 'checked' : ''}/> Fall Slow-Mo
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-wx-pt" ${engine.weatherSystem.particlesEnabled ? 'checked' : ''}/> Weather Particles
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-dyn-lt" ${engine.dynamicLightingEnabled ? 'checked' : ''}/> Vehicle Headlights
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-shd" ${engine.shadowsEnabled ? 'checked' : ''}/> Shadows
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-exp-fx" ${engine.explosionEffectsEnabled ? 'checked' : ''}/> Destruction Explosions
           </label>
         </div>
       </div>
 
       <div>
-        <h3 style="margin:0 0 8px;">Nameplates & Flags</h3>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:13px;">
-          <label>Nameplate Size
-            <select class="field-select" id="set-np-size">
-              <option value="small" ${engine.nameplates.settings.size === 'small' ? 'selected' : ''}>Small</option>
-              <option value="medium" ${engine.nameplates.settings.size === 'medium' ? 'selected' : ''}>Medium</option>
-              <option value="large" ${engine.nameplates.settings.size === 'large' ? 'selected' : ''}>Large</option>
-            </select>
-          </label>
-          <label>Visibility Distance
-            <select class="field-select" id="set-np-dist">
-              <option value="35" ${engine.nameplates.settings.maxDistance <= 40 ? 'selected' : ''}>Near (35m)</option>
-              <option value="65" ${engine.nameplates.settings.maxDistance > 40 && engine.nameplates.settings.maxDistance <= 80 ? 'selected' : ''}>Normal (65m)</option>
-              <option value="110" ${engine.nameplates.settings.maxDistance > 80 ? 'selected' : ''}>Far (110m)</option>
-            </select>
-          </label>
-        </div>
-        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:13px;">
-          <label style="display:flex;align-items:center;gap:6px;">
-            <input type="checkbox" id="set-np-vis" ${engine.nameplates.settings.visible ? 'checked' : ''}/> Show Player Names
-          </label>
-          <label style="display:flex;align-items:center;gap:6px;">
-            <input type="checkbox" id="set-np-own" ${engine.nameplates.settings.showOwn ? 'checked' : ''}/> Show Own Nameplate
-          </label>
-          <label style="display:flex;align-items:center;gap:6px;">
-            <input type="checkbox" id="set-np-pos" ${engine.nameplates.settings.showPositionBadge ? 'checked' : ''}/> Show Position (#1)
-          </label>
+        <h3 style="margin:0 0 8px;">Plates, Flags & Rear Camera</h3>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:4px;font-size:13px;align-items:center;">
           <label style="display:flex;align-items:center;gap:6px;">
             <input type="checkbox" id="set-opp-flags" ${localStorage.getItem('minirun_show_opponent_flags') !== 'false' ? 'checked' : ''}/> Show Opponent Flags
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-rear-toggle" ${input.rearViewToggleMode ? 'checked' : ''}/> Rear-View Toggle Mode (off = Hold)
           </label>
         </div>
       </div>
 
       <div>
         <h3 style="margin:0 0 8px;">Audio Channels</h3>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:13px;">
           <label>Master (<span id="aud-master-val">${Math.round(s.master * 100)}</span>%)<input type="range" id="aud-master" min="0" max="1" step="0.05" value="${s.master}" style="width:100%"/></label>
           <label>Engine (<span id="aud-engine-val">${Math.round(s.engine * 100)}</span>%)<input type="range" id="aud-engine" min="0" max="1" step="0.05" value="${s.engine}" style="width:100%"/></label>
-          <label>Environment (<span id="aud-env-val">${Math.round((s.environment ?? 0.68) * 100)}</span>%)<input type="range" id="aud-env" min="0" max="1" step="0.05" value="${s.environment ?? 0.68}" style="width:100%"/></label>
-          <label>SFX (<span id="aud-sfx-val">${Math.round(s.sfx * 100)}</span>%)<input type="range" id="aud-sfx" min="0" max="1" step="0.05" value="${s.sfx}" style="width:100%"/></label>
+          <label>Traps (<span id="aud-traps-val">${Math.round((s.traps ?? 0.82) * 100)}</span>%)<input type="range" id="aud-traps" min="0" max="1" step="0.05" value="${s.traps ?? 0.82}" style="width:100%"/></label>
+          <label>Gadgets (<span id="aud-gadgets-val">${Math.round((s.gadgets ?? 0.78) * 100)}</span>%)<input type="range" id="aud-gadgets" min="0" max="1" step="0.05" value="${s.gadgets ?? 0.78}" style="width:100%"/></label>
+          <label>Weather (<span id="aud-weather-val">${Math.round((s.weather ?? 0.65) * 100)}</span>%)<input type="range" id="aud-weather" min="0" max="1" step="0.05" value="${s.weather ?? 0.65}" style="width:100%"/></label>
           <label>Music (<span id="aud-music-val">${Math.round(s.music * 100)}</span>%)<input type="range" id="aud-music" min="0" max="1" step="0.05" value="${s.music}" style="width:100%"/></label>
+          <label>Ambience (<span id="aud-env-val">${Math.round((s.environment ?? 0.68) * 100)}</span>%)<input type="range" id="aud-env" min="0" max="1" step="0.05" value="${s.environment ?? 0.68}" style="width:100%"/></label>
+          <label>UI & SFX (<span id="aud-sfx-val">${Math.round(s.sfx * 100)}</span>%)<input type="range" id="aud-sfx" min="0" max="1" step="0.05" value="${s.sfx}" style="width:100%"/></label>
         </div>
       </div>
 
@@ -556,7 +549,24 @@ export function openSettingsModal(
         if (lbl) lbl.textContent = target.toFixed(2);
       });
       card.querySelector('#set-redmotion')!.addEventListener('change', (e) => {
-        engine.camCtrl.reducedMotion = (e.target as HTMLInputElement).checked;
+        const checked = (e.target as HTMLInputElement).checked;
+        engine.camCtrl.reducedMotion = checked;
+        engine.applyGraphicsPrefs({ reducedMotion: checked });
+      });
+      const syncGraphics = () => {
+        engine.applyGraphicsPrefs({
+          weatherParticles: (card.querySelector('#set-wx-pt') as HTMLInputElement).checked,
+          dynamicLighting: (card.querySelector('#set-dyn-lt') as HTMLInputElement).checked,
+          shadows: (card.querySelector('#set-shd') as HTMLInputElement).checked,
+          explosionEffects: (card.querySelector('#set-exp-fx') as HTMLInputElement).checked,
+        });
+      };
+      ['#set-wx-pt', '#set-dyn-lt', '#set-shd', '#set-exp-fx'].forEach((id) =>
+        card.querySelector(id)?.addEventListener('change', syncGraphics)
+      );
+      card.querySelector('#set-rear-toggle')?.addEventListener('change', (e) => {
+        input.rearViewToggleMode = (e.target as HTMLInputElement).checked;
+        input.rearViewToggled = false;
       });
       const updateFallPrefs = () => {
         const cf = (card.querySelector('#set-cinefall') as HTMLInputElement).checked;
@@ -571,19 +581,6 @@ export function openSettingsModal(
         const lbl = card.querySelector('#set-shake-val');
         if (lbl) lbl.textContent = String(Math.round(v * 100));
       });
-
-      const syncNameplatePrefs = () => {
-        engine.nameplates.setSettings({
-          visible: (card.querySelector('#set-np-vis') as HTMLInputElement).checked,
-          size: (card.querySelector('#set-np-size') as HTMLSelectElement).value as 'small' | 'medium' | 'large',
-          maxDistance: Number((card.querySelector('#set-np-dist') as HTMLSelectElement).value) || 65,
-          showOwn: (card.querySelector('#set-np-own') as HTMLInputElement).checked,
-          showPositionBadge: (card.querySelector('#set-np-pos') as HTMLInputElement).checked,
-        });
-      };
-      ['#set-np-vis', '#set-np-size', '#set-np-dist', '#set-np-own', '#set-np-pos'].forEach((id) =>
-        card.querySelector(id)?.addEventListener('change', syncNameplatePrefs)
-      );
       card.querySelector('#set-opp-flags')?.addEventListener('change', (e) => {
         localStorage.setItem(
           'minirun_show_opponent_flags',
@@ -595,10 +592,16 @@ export function openSettingsModal(
         const master = Number((card.querySelector('#aud-master') as HTMLInputElement).value);
         const music = Number((card.querySelector('#aud-music') as HTMLInputElement).value);
         const sfx = Number((card.querySelector('#aud-sfx') as HTMLInputElement).value);
+        const traps = Number((card.querySelector('#aud-traps') as HTMLInputElement).value);
+        const gadgets = Number((card.querySelector('#aud-gadgets') as HTMLInputElement).value);
+        const weather = Number((card.querySelector('#aud-weather') as HTMLInputElement).value);
         const engineVol = Number((card.querySelector('#aud-engine') as HTMLInputElement).value);
         const environment = Number((card.querySelector('#aud-env') as HTMLInputElement).value);
         (card.querySelector('#aud-master-val') as HTMLElement).textContent = String(Math.round(master * 100));
         (card.querySelector('#aud-engine-val') as HTMLElement).textContent = String(Math.round(engineVol * 100));
+        (card.querySelector('#aud-traps-val') as HTMLElement).textContent = String(Math.round(traps * 100));
+        (card.querySelector('#aud-gadgets-val') as HTMLElement).textContent = String(Math.round(gadgets * 100));
+        (card.querySelector('#aud-weather-val') as HTMLElement).textContent = String(Math.round(weather * 100));
         (card.querySelector('#aud-env-val') as HTMLElement).textContent = String(Math.round(environment * 100));
         (card.querySelector('#aud-sfx-val') as HTMLElement).textContent = String(Math.round(sfx * 100));
         (card.querySelector('#aud-music-val') as HTMLElement).textContent = String(Math.round(music * 100));
@@ -606,12 +609,15 @@ export function openSettingsModal(
           master,
           music,
           sfx,
+          traps,
+          gadgets,
+          weather,
           engine: engineVol,
           environment,
-          ui: audio.settings.ui,
+          ui: sfx,
         });
       };
-      ['#aud-master', '#aud-music', '#aud-sfx', '#aud-engine', '#aud-env'].forEach((id) =>
+      ['#aud-master', '#aud-music', '#aud-sfx', '#aud-traps', '#aud-gadgets', '#aud-weather', '#aud-engine', '#aud-env'].forEach((id) =>
         card.querySelector(id)!.addEventListener('input', syncAudio)
       );
 

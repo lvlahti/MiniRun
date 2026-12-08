@@ -12,12 +12,19 @@ import {
   GadgetDynamicState,
   GadgetInstance,
   InputFrame,
+  LIGHT_BRAKE,
+  LIGHT_HAZARD,
+  LIGHT_HEADLIGHTS,
+  LIGHT_LEFT,
+  LIGHT_REVERSE,
+  LIGHT_RIGHT,
   PowerUpId,
   TrapId,
   Vec3,
   VehicleCustomization,
   VehicleNetState,
 } from '../types/game.js';
+import { getVehicleOBBFromState, testOBBvsOBB2D } from './colliders.js';
 import { queryGadgetSurface } from './gadgets.js';
 import {
   KMH_TO_MS,
@@ -66,6 +73,10 @@ export interface VehicleSimContext {
   boostedEffectTimer: number;
   teleportImmunityTimer: number;
   hitCooldowns: Record<string, number>;
+  /** Previous step world position for swept CCD hazard checks */
+  prevPosition: Vec3;
+  /** True once a destroyed vehicle is slated to enter eliminated/spectator after explosion FX */
+  pendingElimination?: boolean;
   /** Causal attribution history (4.5s window) */
   lastTrapHit?: TrapAttributionRecord;
   lastVehicleHit?: VehicleAttributionRecord;
@@ -109,7 +120,18 @@ export type VehicleStepEvent =
   | { type: 'gear_shift'; fromGear: number; toGear: number; upshift: boolean }
   | { type: 'exhaust_pop'; intensity: number }
   | { type: 'suspension_thump'; intensity: number }
-  | { type: 'barrier_hit'; intensity: number };
+  | { type: 'barrier_hit'; intensity: number }
+  | { type: 'shield_block'; trapId?: TrapId }
+  | {
+      type: 'destroyed';
+      reason: string;
+      trapId?: TrapId;
+      trapName?: string;
+      attackerId?: string;
+      attackerName?: string;
+      eliminated: boolean;
+      remainingRespawns: number;
+    };
 
 function zeroVec(): Vec3 {
   return { x: 0, y: 0, z: 0 };
@@ -177,6 +199,9 @@ export function createInitialVehicleContext(
       remainingRespawns: maxRespawns,
       maxRespawns,
       eliminated: false,
+      lifeState: 'active',
+      destroyedTimer: 0,
+      lightFlags: 0,
       spawnProtectionTimer: spawnProt,
       stunTimer: 0,
       squashTimer: 0,
@@ -220,6 +245,8 @@ export function createInitialVehicleContext(
     boostedEffectTimer: 0,
     teleportImmunityTimer: 0,
     hitCooldowns: {},
+    prevPosition: { ...start.position },
+    pendingElimination: false,
     throttleSmoothed: 0,
     brakeSmoothed: 0,
     steerSmoothed: 0,
@@ -255,6 +282,8 @@ export function cloneVehicleSimContext(src: VehicleSimContext, dst?: VehicleSimC
       conveyorForce: { ...src.conveyorForce },
       externalForce: { ...src.externalForce },
       hitCooldowns: { ...src.hitCooldowns },
+      prevPosition: { ...src.prevPosition },
+      pendingElimination: src.pendingElimination,
       prevWheelCompression: [...src.prevWheelCompression] as [number, number, number, number],
       wheelWorldPoints: [
         { ...src.wheelWorldPoints[0] },
@@ -320,6 +349,10 @@ export function cloneVehicleSimContext(src: VehicleSimContext, dst?: VehicleSimC
   ds.remainingRespawns = s.remainingRespawns;
   ds.maxRespawns = s.maxRespawns;
   ds.eliminated = s.eliminated;
+  ds.lifeState = s.lifeState ?? 'active';
+  ds.destroyedTimer = s.destroyedTimer ?? 0;
+  ds.lightFlags = s.lightFlags ?? 0;
+  ds.lastDestructionReason = s.lastDestructionReason;
   ds.spawnProtectionTimer = s.spawnProtectionTimer;
   ds.stunTimer = s.stunTimer;
   ds.squashTimer = s.squashTimer;
@@ -368,6 +401,10 @@ export function cloneVehicleSimContext(src: VehicleSimContext, dst?: VehicleSimC
   dst.externalForce.z = src.externalForce.z;
   dst.boostedEffectTimer = src.boostedEffectTimer;
   dst.teleportImmunityTimer = src.teleportImmunityTimer;
+  dst.prevPosition.x = src.prevPosition.x;
+  dst.prevPosition.y = src.prevPosition.y;
+  dst.prevPosition.z = src.prevPosition.z;
+  dst.pendingElimination = src.pendingElimination;
   dst.throttleSmoothed = src.throttleSmoothed;
   dst.brakeSmoothed = src.brakeSmoothed;
   dst.steerSmoothed = src.steerSmoothed;
@@ -424,6 +461,125 @@ function resolveFallAttribution(
   return { cause: 'fall' };
 }
 
+export function destroyVehicle(
+  ctx: VehicleSimContext,
+  options: {
+    respawnPenaltySec?: number;
+    unlimitedRespawns?: boolean;
+    raceElapsedMs: number;
+  },
+  attribution: {
+    trapId?: TrapId;
+    trapName: string;
+    trapInstanceId?: string;
+    ownerId?: string;
+    ownerName?: string;
+    lethalComponent?: string;
+  }
+): boolean {
+  const s = ctx.state;
+  const life = s.lifeState ?? 'active';
+  if (s.finished || s.eliminated || life !== 'active' || s.spawnProtectionTimer > 0) {
+    return false;
+  }
+
+  // Active shield absorbs one eligible lethal impact safely
+  if (s.activePowerUpEffect === 'shield') {
+    s.activePowerUpEffect = null;
+    s.effectTimer = 0;
+    const key = attribution.trapInstanceId ?? attribution.trapId ?? 'shield_hit';
+    ctx.hitCooldowns[key] = 1.6;
+    ctx.hitCooldowns['shield_grace'] = 0.75;
+    s.velocity.y = Math.max(s.velocity.y, 6.0);
+    s.isGrounded = false;
+    ctx.events.push({ type: 'shield_block', trapId: attribution.trapId });
+    return false;
+  }
+
+  if (ctx.hitCooldowns['shield_grace']) return false;
+
+  s.crashesCount += 1;
+  s.velocity = zeroVec();
+  s.angularVelocity = zeroVec();
+  s.speed = 0;
+  s.rpm = 900;
+  s.bubbleTimer = 0;
+  s.gliderTimer = 0;
+  s.foamTimer = 0;
+  s.reverseControlTimer = 0;
+
+  if (attribution.trapId && attribution.ownerId) {
+    ctx.lastTrapHit = {
+      trapId: attribution.trapId,
+      trapName: attribution.trapName,
+      ownerId: attribution.ownerId,
+      ownerName: attribution.ownerName ?? 'Racer',
+      atMs: options.raceElapsedMs,
+    };
+  }
+
+  const hasRemaining = Boolean(options.unlimitedRespawns) || s.remainingRespawns > 0;
+  if (!hasRemaining) {
+    s.lifeState = 'destroyed';
+    s.destroyedTimer = 0.55;
+    s.respawnTimer = 0;
+    ctx.pendingElimination = true;
+    s.lastDestructionReason = attribution.trapName;
+    ctx.events.push({
+      type: 'destroyed',
+      reason: attribution.trapName,
+      trapId: attribution.trapId,
+      trapName: attribution.trapName,
+      attackerId: attribution.ownerId,
+      attackerName: attribution.ownerName,
+      eliminated: true,
+      remainingRespawns: 0,
+    });
+    ctx.events.push({
+      type: 'fall',
+      cause: 'destroyed',
+      eliminated: true,
+      remainingRespawns: 0,
+      trapId: attribution.trapId,
+      trapName: attribution.trapName,
+      attackerId: attribution.ownerId,
+      attackerName: attribution.ownerName,
+    });
+    return true;
+  }
+
+  if (!options.unlimitedRespawns) {
+    s.remainingRespawns = Math.max(0, s.remainingRespawns - 1);
+  }
+  s.lifeState = 'destroyed';
+  s.destroyedTimer = 0.55;
+  s.respawnTimer = Math.max(0.55, options.respawnPenaltySec ?? 1.15);
+  ctx.pendingElimination = false;
+  s.lastDestructionReason = attribution.trapName;
+
+  ctx.events.push({
+    type: 'destroyed',
+    reason: attribution.trapName,
+    trapId: attribution.trapId,
+    trapName: attribution.trapName,
+    attackerId: attribution.ownerId,
+    attackerName: attribution.ownerName,
+    eliminated: false,
+    remainingRespawns: s.remainingRespawns,
+  });
+  ctx.events.push({
+    type: 'fall',
+    cause: 'destroyed',
+    eliminated: false,
+    remainingRespawns: s.remainingRespawns,
+    trapId: attribution.trapId,
+    trapName: attribution.trapName,
+    attackerId: attribution.ownerId,
+    attackerName: attribution.ownerName,
+  });
+  return true;
+}
+
 function handleVehicleFallOut(
   ctx: VehicleSimContext,
   options: {
@@ -434,6 +590,7 @@ function handleVehicleFallOut(
   explicitManual: boolean
 ): void {
   const s = ctx.state;
+  if (s.eliminated || s.lifeState === 'destroyed' || s.respawnTimer > 0) return;
   s.fallsCount += 1;
   s.velocity = zeroVec();
   s.angularVelocity = zeroVec();
@@ -444,7 +601,10 @@ function handleVehicleFallOut(
 
   if (!options.unlimitedRespawns && s.remainingRespawns <= 0) {
     s.eliminated = true;
+    s.lifeState = 'eliminated';
     s.respawnTimer = 0;
+    s.destroyedTimer = 0;
+    ctx.pendingElimination = false;
     ctx.events.push({
       type: 'fall',
       cause: attr.cause === 'manual_reset' ? 'eliminated' : attr.cause,
@@ -461,6 +621,9 @@ function handleVehicleFallOut(
   if (!options.unlimitedRespawns) {
     s.remainingRespawns = Math.max(0, s.remainingRespawns - 1);
   }
+  s.lifeState = 'respawning';
+  s.destroyedTimer = 0;
+  ctx.pendingElimination = false;
   s.respawnTimer = explicitManual
     ? Math.max(0.4, (options.respawnPenaltySec ?? 1.4) * 0.65)
     : options.respawnPenaltySec ?? 1.4;
@@ -505,17 +668,47 @@ export function stepVehiclePhysics(
     gadgets?: GadgetInstance[];
     gadgetStates?: Map<string, GadgetDynamicState>;
     physicsOverrides?: Partial<VehiclePhysicsConfig>;
+    weatherTractionMul?: number;
+    weatherBrakeMul?: number;
   }
 ): void {
   const dt = clamp(options.dt ?? FIXED_DT, 0.001, 0.05);
   const s = ctx.state;
   ctx.events = [];
+  ctx.prevPosition.x = s.position.x;
+  ctx.prevPosition.y = s.position.y;
+  ctx.prevPosition.z = s.position.z;
 
-  if (s.eliminated) {
+  if (s.eliminated || s.lifeState === 'eliminated') {
+    s.eliminated = true;
+    s.lifeState = 'eliminated';
     s.speed = 0;
     s.rpm = 900;
     s.velocity = zeroVec();
     s.lastProcessedInputSeq = Math.max(s.lastProcessedInputSeq, input.seq);
+    return;
+  }
+
+  // Handle destroyed explosion window before entering respawning/eliminated
+  if (s.lifeState === 'destroyed') {
+    s.destroyedTimer = Math.max(0, (s.destroyedTimer ?? 0) - dt);
+    s.velocity = zeroVec();
+    s.angularVelocity = zeroVec();
+    s.speed = 0;
+    s.rpm = 900;
+    s.lightFlags = LIGHT_HAZARD;
+    s.lastProcessedInputSeq = Math.max(s.lastProcessedInputSeq, input.seq);
+    if (s.destroyedTimer === 0) {
+      if (ctx.pendingElimination) {
+        ctx.pendingElimination = false;
+        s.eliminated = true;
+        s.lifeState = 'eliminated';
+        s.respawnTimer = 0;
+      } else {
+        s.lifeState = 'respawning';
+        s.respawnTimer = Math.max(0.2, s.respawnTimer);
+      }
+    }
     return;
   }
 
@@ -554,6 +747,7 @@ export function stepVehiclePhysics(
 
   // Handle respawning state
   if (s.respawnTimer > 0) {
+    s.lifeState = 'respawning';
     s.respawnTimer = Math.max(0, s.respawnTimer - dt);
     s.velocity.x = 0;
     s.velocity.y = 0;
@@ -575,6 +769,9 @@ export function stepVehiclePhysics(
       s.isGrounded = true;
       s.groundedWheels = 4;
       s.gear = 1;
+      s.lifeState = 'active';
+      s.destroyedTimer = 0;
+      s.lastDestructionReason = undefined;
       ctx.wasGrounded = true;
       ctx.lastTrapHit = undefined;
       ctx.lastVehicleHit = undefined;
@@ -906,6 +1103,12 @@ export function stepVehiclePhysics(
 
   const surfSpec = SURFACE_PHYSICS[s.surfaceType] ?? SURFACE_PHYSICS.normal;
   const gripBuffMul = s.gripBoostTimer > 0 ? 1.45 : 1.0;
+  const weatherTractMul = clamp(options.weatherTractionMul ?? 1.0, 0.58, 1.0);
+  const weatherBrakeMul = clamp(options.weatherBrakeMul ?? 1.0, 0.7, 1.0);
+  // Anti-stacking traction floor guarantees drivable recovery even in Snow + Oil/Ice
+  const effLongGripFloor = Math.max(0.28, surfSpec.longitudinalGrip * weatherTractMul) * gripBuffMul;
+  const effLatGripFloor = Math.max(0.24, surfSpec.lateralGrip * weatherTractMul) * gripBuffMul;
+  const effAccelMul = surfSpec.accelMultiplier * Math.max(0.86, weatherTractMul);
 
   const nearSurface =
     centerProbe.source !== 'none' &&
@@ -1008,7 +1211,7 @@ export function stepVehiclePhysics(
             ctx.throttleSmoothed *
             revFactor) /
           effWheelRadius;
-        longForce -= rawForce * surfSpec.accelMultiplier;
+        longForce -= rawForce * effAccelMul;
       }
     } else if (ctx.throttleSmoothed > 0.02 || canBoost) {
       const shiftCut = ctx.shiftTimer > 0 ? 0.35 : 1.0;
@@ -1031,7 +1234,7 @@ export function stepVehiclePhysics(
         (gearTorque * throttleOrBoost + nitroPush) *
         shiftCut *
         speedTaper *
-        surfSpec.accelMultiplier;
+        effAccelMul;
     }
 
     if (ctx.brakeSmoothed > 0.02) {
@@ -1041,13 +1244,13 @@ export function stepVehiclePhysics(
         cfg.brakeForce *
         ctx.brakeSmoothed *
         absPulse *
-        surfSpec.longitudinalGrip *
-        gripBuffMul;
+        effLongGripFloor *
+        weatherBrakeMul;
     }
 
     if (handbrake && !drifting && Math.abs(vFwd) > 0.2) {
       longForce -=
-        Math.sign(vFwd) * cfg.handbrakeForce * surfSpec.longitudinalGrip * gripBuffMul;
+        Math.sign(vFwd) * cfg.handbrakeForce * effLongGripFloor * weatherBrakeMul;
     }
 
     if (!canBoost && ctx.boostedEffectTimer <= 0 && vFwd > maxSpeed + 0.12) {
@@ -1094,7 +1297,7 @@ export function stepVehiclePhysics(
     const dirSign = vFwd >= -0.4 ? 1 : -1;
     const steerAngleActual = -ctx.steerSmoothed * maxSteerAngle * dirSign;
 
-    const effLatGrip = surfSpec.lateralGrip * gripBuffMul * (s.steerAssistTimer > 0 ? 1.25 : 1.0);
+    const effLatGrip = effLatGripFloor * (s.steerAssistTimer > 0 ? 1.25 : 1.0);
     const frontLatGrip =
       cfg.lateralTireGrip *
       effLatGrip *
@@ -1239,6 +1442,22 @@ export function stepVehiclePhysics(
   }
   s.speed = Math.hypot(s.velocity.x, s.velocity.z);
   s.wheelSpin += vFwd * dt * (1 / Math.max(0.26, effWheelRadius));
+
+  // Authoritative vehicle light state (manual toggles + automatic brake/reverse/hazard)
+  const manualLights =
+    (typeof input.lightFlags === 'number'
+      ? input.lightFlags
+      : s.lightFlags ?? 0) &
+    (LIGHT_HEADLIGHTS | LIGHT_LEFT | LIGHT_RIGHT | LIGHT_HAZARD);
+  const autoBrake =
+    ctx.brakeSmoothed > 0.08 || (s.isBraking && s.speed > 1.2) || longAccelApplied < -6.5;
+  const autoReverse = s.gear === -1;
+  const autoHazard = s.stunTimer > 0.25;
+  s.lightFlags =
+    manualLights |
+    (autoBrake ? LIGHT_BRAKE : 0) |
+    (autoReverse ? LIGHT_REVERSE : 0) |
+    (autoHazard ? LIGHT_HAZARD : 0);
 
   // 7. Sub-stepped CCD Integration & Barriers
   const prevX = s.position.x;
@@ -1462,16 +1681,12 @@ export function resolveVehicleCollisions(
       a.state.respawnTimer > 0 ||
       a.state.finished ||
       a.state.eliminated ||
+      a.state.lifeState === 'destroyed' ||
       a.state.ghostTimer > 0
     ) {
       continue;
     }
-    const radA =
-      a.state.activePowerUpEffect === 'giant'
-        ? 1.38
-        : a.state.activePowerUpEffect === 'shrink'
-        ? 0.62
-        : 0.95;
+    const obbA = getVehicleOBBFromState(a.state, a.customization.modelId);
 
     for (let j = i + 1; j < contexts.length; j++) {
       const b = contexts[j];
@@ -1479,28 +1694,20 @@ export function resolveVehicleCollisions(
         b.state.respawnTimer > 0 ||
         b.state.finished ||
         b.state.eliminated ||
+        b.state.lifeState === 'destroyed' ||
         b.state.ghostTimer > 0
       ) {
         continue;
       }
-      const radB =
-        b.state.activePowerUpEffect === 'giant'
-          ? 1.38
-          : b.state.activePowerUpEffect === 'shrink'
-          ? 0.62
-          : 0.95;
+      const obbB = getVehicleOBBFromState(b.state, b.customization.modelId);
+      const dyAbs = Math.abs(obbB.cy - obbA.cy);
+      if (dyAbs > obbA.halfY + obbB.halfY) continue;
 
-      const dx = b.state.position.x - a.state.position.x;
-      const dy = b.state.position.y - a.state.position.y;
-      const dz = b.state.position.z - a.state.position.z;
-      if (Math.abs(dy) > 1.55) continue;
-
-      const dist = Math.hypot(dx, dz);
-      const minDist = radA + radB;
-      if (dist > 0.001 && dist < minDist) {
-        const nx = dx / dist;
-        const nz = dz / dist;
-        const overlap = minDist - dist;
+      const sat = testOBBvsOBB2D(obbA, obbB);
+      if (sat.hit && sat.overlap > 0.001) {
+        const nx = sat.nx;
+        const nz = sat.nz;
+        const overlap = sat.overlap;
 
         const massA =
           a.state.activePowerUpEffect === 'giant'

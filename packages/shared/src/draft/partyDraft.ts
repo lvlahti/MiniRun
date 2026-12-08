@@ -34,11 +34,21 @@ export function createPartyDraftPool(params: {
 }): DraftCard[] {
   const { settings } = params;
 
+  const allowedByCategory = ALL_TRAP_IDS.filter((id) => {
+    const def = TRAP_REGISTRY[id];
+    if (!def) return false;
+    if (def.lethality === 'deadly' && settings.enableDeadlyTraps === false) return false;
+    if (def.lethality === 'disruption' && settings.enableDisruptionTraps === false) return false;
+    return true;
+  });
+
+  const configuredTraps =
+    settings.enabledTraps && settings.enabledTraps.length > 0
+      ? settings.enabledTraps.filter((id) => allowedByCategory.includes(id))
+      : allowedByCategory;
+
   const trapPool = shuffleCopy(
-    (settings.enabledTraps && settings.enabledTraps.length >= 4
-      ? settings.enabledTraps
-      : ALL_TRAP_IDS
-    ).filter((id) => Boolean(TRAP_REGISTRY[id]))
+    configuredTraps.length >= 4 ? configuredTraps : allowedByCategory.length >= 4 ? allowedByCategory : ALL_TRAP_IDS
   );
   const gadgetPool = shuffleCopy(
     (settings.enabledGadgets && settings.enabledGadgets.length >= 4

@@ -13,9 +13,14 @@ export interface KeyBindings {
   camera: string;
   horn: string;
   scoreboard: string;
+  headlights: string;
+  leftSignal: string;
+  rightSignal: string;
+  hazardLights: string;
+  rearView: string;
 }
 
-const BIND_KEY = 'rouzrun_keys_v2';
+const BIND_KEY = 'rouzrun_keys_v3';
 
 export const DEFAULT_BINDINGS: KeyBindings = {
   forward: 'KeyW',
@@ -30,6 +35,11 @@ export const DEFAULT_BINDINGS: KeyBindings = {
   camera: 'KeyC',
   horn: 'KeyH',
   scoreboard: 'Tab',
+  headlights: 'KeyL',
+  leftSignal: 'KeyZ',
+  rightSignal: 'KeyX',
+  hazardLights: 'KeyK',
+  rearView: 'KeyV',
 };
 
 export class InputManager {
@@ -58,9 +68,17 @@ export class InputManager {
   onBuildUndo?: () => void;
   onBuildRedo?: () => void;
   onBuildDelete?: () => void;
+  onToggleHeadlights?: () => void;
+  onToggleLeftSignal?: () => void;
+  onToggleRightSignal?: () => void;
+  onToggleHazardLights?: () => void;
+  onRearViewToggleKey?: () => void;
 
   gameplayActive = false;
   buildingActive = false;
+  manualLightFlags = 0;
+  rearViewToggleMode = false;
+  rearViewToggled = false;
 
   constructor() {
     try {
@@ -104,20 +122,34 @@ export class InputManager {
         this.onDebugToggle?.();
       }
       if (e.code === 'Escape') this.onPause?.();
-      if (this.gameplayActive) {
+      if (this.buildingActive) {
+        // Strict control separation: Build Mode uses R (CCW) and E (CW), never resets or fires power-ups!
+        if (e.code === 'KeyR' || e.code === 'KeyQ') {
+          const mul = e.altKey ? 0.3 : e.shiftKey ? 2.5 : 1;
+          this.onBuildRotate?.(-1 * mul);
+        }
+        if (e.code === 'KeyE') {
+          const mul = e.altKey ? 0.3 : e.shiftKey ? 2.5 : 1;
+          this.onBuildRotate?.(1 * mul);
+        }
+        if (e.code === 'Delete' || e.code === 'Backspace') this.onBuildDelete?.();
+        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') this.onBuildUndo?.();
+        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') this.onBuildRedo?.();
+      } else if (this.gameplayActive) {
         if (e.code === this.bindings.jump) this.jumpPressed = true;
         if (e.code === this.bindings.camera) this.onCameraToggle?.();
         if (e.code === this.bindings.horn) this.onHorn?.();
         if (e.code === this.bindings.powerUp) this.powerUpPressed = true;
         if (e.code === this.bindings.reset) this.resetPressed = true;
         if (e.code === this.bindings.scoreboard) this.onScoreboardToggle?.(true);
-      }
-      if (this.buildingActive) {
-        if (e.code === 'KeyQ') this.onBuildRotate?.(-1);
-        if (e.code === 'KeyE') this.onBuildRotate?.(1);
-        if (e.code === 'Delete' || e.code === 'Backspace') this.onBuildDelete?.();
-        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ') this.onBuildUndo?.();
-        if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY') this.onBuildRedo?.();
+        if (e.code === this.bindings.headlights) this.onToggleHeadlights?.();
+        if (e.code === this.bindings.leftSignal) this.onToggleLeftSignal?.();
+        if (e.code === this.bindings.rightSignal) this.onToggleRightSignal?.();
+        if (e.code === this.bindings.hazardLights) this.onToggleHazardLights?.();
+        if (e.code === this.bindings.rearView && this.rearViewToggleMode) {
+          this.rearViewToggled = !this.rearViewToggled;
+          this.onRearViewToggleKey?.();
+        }
       }
     }
 
@@ -179,6 +211,7 @@ export class InputManager {
       jump,
       usePowerUp: this.powerUpPressed || this.touchPowerUp,
       reset: this.resetPressed,
+      lightFlags: this.manualLightFlags,
     };
 
     this.jumpPressed = false;
@@ -187,6 +220,23 @@ export class InputManager {
     this.touchPowerUp = false;
     this.resetPressed = false;
     return frame;
+  }
+
+  sampleBuildRotateSpeed(): number {
+    if (!this.buildingActive) return 0;
+    const left = this.keysDown.has('KeyR') || this.keysDown.has('KeyQ') ? -1 : 0;
+    const right = this.keysDown.has('KeyE') ? 1 : 0;
+    const dir = left + right;
+    if (dir === 0) return 0;
+    const alt = this.keysDown.has('AltLeft') || this.keysDown.has('AltRight');
+    const shift = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
+    const mul = alt ? 0.25 : shift ? 2.2 : 1.0;
+    return dir * mul;
+  }
+
+  isRearViewActive(): boolean {
+    if (!this.gameplayActive || this.buildingActive) return false;
+    return this.rearViewToggleMode ? this.rearViewToggled : this.keysDown.has(this.bindings.rearView);
   }
 
   isKeyHeld(code: string): boolean {

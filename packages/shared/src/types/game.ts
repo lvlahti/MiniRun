@@ -36,6 +36,19 @@ export type MapTheme =
   | 'cartoon_city';
 
 export type TrapTier = 'basic' | 'medium' | 'powerful' | 'extreme';
+export type TrapLethality = 'deadly' | 'disruption';
+export type VehicleLifeState = 'active' | 'destroyed' | 'respawning' | 'eliminated';
+
+export type WeatherKind = 'sunny' | 'rainy' | 'snowy' | 'foggy' | 'sunset' | 'cloudy' | 'night';
+export type WeatherMode = 'fixed' | 'random' | 'random_per_round';
+
+export const LIGHT_NONE = 0;
+export const LIGHT_HEADLIGHTS = 1;
+export const LIGHT_BRAKE = 2;
+export const LIGHT_REVERSE = 4;
+export const LIGHT_LEFT = 8;
+export const LIGHT_RIGHT = 16;
+export const LIGHT_HAZARD = 32;
 
 export type TrapId =
   | 'rotating_hammer'
@@ -280,6 +293,12 @@ export interface RoomSettings {
   isPublic: boolean;
   aiOpponents: number; // 0 to 6
   suddenDeath: boolean;
+  weather: WeatherKind;
+  weatherMode: WeatherMode;
+  weatherPhysicsEnabled: boolean;
+  weatherIntensity: number; // 0.2 .. 1.0
+  enableDeadlyTraps: boolean;
+  enableDisruptionTraps: boolean;
 }
 
 export interface SavedRoomPreset {
@@ -398,6 +417,7 @@ export interface PowerUpBoxState {
 }
 
 export type DeathCause =
+  | 'destroyed'
   | 'fall'
   | 'trap'
   | 'vehicle'
@@ -406,6 +426,29 @@ export type DeathCause =
   | 'manual_reset'
   | 'timeout'
   | 'eliminated';
+
+export type MapRecordCategory = 'official_time_trial' | 'casual';
+export type MapRecordFilter = 'all_time' | 'weekly' | 'monthly' | 'personal' | 'room';
+
+export interface MapRecordEntry {
+  id?: string;
+  mapId: string;
+  mapVersion: number;
+  category: MapRecordCategory;
+  configFingerprint: string;
+  playerId: string;
+  username: string;
+  vehicleModel: VehicleModelId;
+  flagDataUrl?: string;
+  bestTimeMs: number;
+  maxSpeedKmh: number;
+  turboSpeedBonusKmh: number;
+  turboDurationSec: number;
+  weather: WeatherKind;
+  respawnsUsed: number;
+  achievedAt: number;
+  isSessionOnly?: boolean;
+}
 
 export interface DeathEventNotification {
   victimId: string;
@@ -467,6 +510,10 @@ export interface VehicleNetState {
   remainingRespawns: number;
   maxRespawns: number;
   eliminated: boolean;
+  lifeState?: VehicleLifeState;
+  destroyedTimer?: number;
+  lightFlags?: number;
+  lastDestructionReason?: string;
   spawnProtectionTimer: number;
   stunTimer: number;
   squashTimer: number;
@@ -504,6 +551,7 @@ export interface InputFrame {
   jump: boolean;
   usePowerUp: boolean;
   reset: boolean;
+  lightFlags?: number;
 }
 
 export interface RoundPlayerResult {

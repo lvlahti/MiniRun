@@ -362,6 +362,11 @@ select {
   flex-direction: column;
   align-items: center;
   gap: 10px;
+  pointer-events: none;
+}
+
+.lobby-center-top > * {
+  pointer-events: auto;
 }
 
 .invite-badge {

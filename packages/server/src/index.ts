@@ -8,6 +8,8 @@ import {
   ClientToServerEvents,
   CustomMapProject,
   EDITOR_MAX_JSON_BYTES,
+  MapRecordCategory,
+  MapRecordFilter,
   ServerToClientEvents,
   TrackDefinition,
   validateCustomMapProject,
@@ -184,6 +186,45 @@ export function createRouzRunServer(options?: {
 
   api.get('/api/leaderboard', (_req, res) => {
     res.json(db.getVerifiedLeaderboard(25));
+  });
+
+  api.get('/api/records/summary', (req, res) => {
+    const session = authCtrl.getAuthenticatedFromCookieHeader(req.headers.cookie, db);
+    res.json(db.getMapRecordsSummary(session?.account.accountId));
+  });
+
+  api.get('/api/maps/:mapId/records', (req, res) => {
+    const session = authCtrl.getAuthenticatedFromCookieHeader(req.headers.cookie, db);
+    const mapId = String(req.params.mapId || 'sky_islands');
+    const rawCat = String(req.query.category || 'official_time_trial');
+    const category: MapRecordCategory = rawCat === 'casual' ? 'casual' : 'official_time_trial';
+    const rawPeriod = String(req.query.period || 'all_time');
+    const period: MapRecordFilter =
+      rawPeriod === 'weekly' || rawPeriod === 'monthly' || rawPeriod === 'personal'
+        ? rawPeriod
+        : 'all_time';
+    const mapVersion =
+      typeof req.query.mapVersion === 'string' && Number(req.query.mapVersion) > 0
+        ? Number(req.query.mapVersion)
+        : undefined;
+    const limit =
+      typeof req.query.limit === 'string' && Number(req.query.limit) > 0
+        ? Number(req.query.limit)
+        : 25;
+    res.json({
+      mapId,
+      category,
+      period,
+      authenticated: Boolean(session),
+      records: db.getMapRecords({
+        mapId,
+        category,
+        period,
+        accountId: session?.account.accountId,
+        mapVersion,
+        limit,
+      }),
+    });
   });
 
   api.get('/api/profile/:playerId', (req, res) => {
@@ -558,6 +599,11 @@ export function createRouzRunServer(options?: {
     socket.on('room:updateCustomization', (custom) => {
       const m = socketMembership.get(socket.id);
       if (m) m.room.updateCustomization(m.playerId, custom);
+    });
+
+    socket.on('room:updateName', (name) => {
+      const m = socketMembership.get(socket.id);
+      if (m && typeof name === 'string') m.room.updatePlayerName(m.playerId, name);
     });
 
     socket.on('room:kickPlayer', (targetId) => {

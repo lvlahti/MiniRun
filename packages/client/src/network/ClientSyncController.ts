@@ -140,6 +140,8 @@ export class ClientSyncController {
       turboDurationSec?: number;
       turboRechargeEnabled?: boolean;
       maxBoostedSpeedKmh?: number;
+      weatherTractionMul?: number;
+      weatherBrakeMul?: number;
       jumpForce: number;
       jumpCooldownSec: number;
       respawnPenaltySec: number;
@@ -220,6 +222,8 @@ export class ClientSyncController {
       turboDurationSec?: number;
       turboRechargeEnabled?: boolean;
       maxBoostedSpeedKmh?: number;
+      weatherTractionMul?: number;
+      weatherBrakeMul?: number;
       jumpForce: number;
       jumpCooldownSec: number;
       respawnPenaltySec: number;
@@ -303,6 +307,8 @@ export class ClientSyncController {
         turboDurationSec: simOptions.turboDurationSec,
         turboRechargeEnabled: simOptions.turboRechargeEnabled,
         maxBoostedSpeedKmh: simOptions.maxBoostedSpeedKmh,
+        weatherTractionMul: simOptions.weatherTractionMul,
+        weatherBrakeMul: simOptions.weatherBrakeMul,
         jumpForce: simOptions.jumpForce,
         jumpCooldownSec: simOptions.jumpCooldownSec,
         respawnPenaltySec: simOptions.respawnPenaltySec,

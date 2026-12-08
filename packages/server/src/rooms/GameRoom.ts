@@ -31,9 +31,11 @@ import {
   VehicleCustomization,
   VehicleNetState,
   VehicleSimContext,
+  WeatherKind,
   WorldSnapshot,
   activateVehiclePowerUp,
   claimDraftCard as claimPartyDraftCard,
+  classifyRecordAttempt,
   computeMatchResults,
   computeRoundResults,
   createDefaultCustomization,
@@ -42,8 +44,12 @@ import {
   createPresetSettings,
   createTrapRuntimeState,
   getMapById,
+  getMapVersion,
+  normalizeRotationY,
+  pickRandomWeather,
   resolveDraftWaveTimeout,
   resolveVehicleCollisions,
+  resolveWeatherPhysics,
   sanitizeRoomSettings,
   selectAdaptiveRemovals,
   startDraftPhase,
@@ -114,6 +120,8 @@ export class GameRoom {
   phaseTimeLeftSec = 0;
   settings: RoomSettings;
   track: TrackDefinition;
+  private activeWeather: WeatherKind = 'sunny';
+  private recordedFinishersThisRound = new Set<string>();
 
   private io: Server | null;
   private db: GameDatabase | null;
@@ -185,6 +193,10 @@ export class GameRoom {
       base
     );
     this.track = params.customTrack ?? this.resolveTrackById(this.settings.mapId);
+    this.activeWeather =
+      this.settings.weatherMode === 'random_per_round'
+        ? pickRandomWeather()
+        : this.settings.weather;
     this.initPowerUpBoxes();
   }
 
@@ -225,6 +237,8 @@ export class GameRoom {
 
   getFullState(forPlayerId?: string): RoomFullState {
     const viewer = forPlayerId ? this.players.get(forPlayerId) : undefined;
+    const effWx = resolveWeatherPhysics(this.activeWeather, this.settings.weatherPhysicsEnabled);
+    const customMeta = this.db?.getCustomMap(this.track.id);
     return {
       roomId: this.id,
       code: this.code,
@@ -235,6 +249,10 @@ export class GameRoom {
       totalRounds: this.settings.rounds,
       phaseTimeLeftSec: Math.ceil(this.phaseTimeLeftSec),
       settings: this.settings,
+      activeWeather: this.activeWeather,
+      weatherTractionMul: effWx.tractionMul,
+      weatherBrakeMul: effWx.brakeMul,
+      mapVersion: getMapVersion(this.track.id, customMeta?.version),
       track: this.track,
       players: this.getPublicPlayerList(),
       traps: this.traps,
@@ -469,6 +487,20 @@ export class GameRoom {
       this.track = this.resolveTrackById(this.settings.mapId);
       this.initPowerUpBoxes();
     }
+    if (this.settings.weatherMode === 'fixed' && patch.weather) {
+      this.activeWeather = this.settings.weather;
+    } else if (patch.weatherMode === 'random_per_round' && this.phase === 'lobby') {
+      this.activeWeather = pickRandomWeather();
+    }
+    this.emitToRoom('room:state', this.getFullState());
+  }
+
+  updatePlayerName(playerId: string, rawName: string): void {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    const clean = rawName.trim().slice(0, 18);
+    if (!clean) return;
+    p.name = clean;
     this.emitToRoom('room:state', this.getFullState());
   }
 
@@ -715,7 +747,13 @@ export class GameRoom {
     this.hitCountsByTrapId = {};
     this.roundHighlights = [];
     this.tempOils = [];
+    this.recordedFinishersThisRound.clear();
+    this.activeWeather =
+      this.settings.weatherMode === 'random_per_round'
+        ? pickRandomWeather()
+        : this.settings.weather;
     this.initPowerUpBoxes();
+    this.emitToRoom('room:state', this.getFullState());
 
     // Classic Race and Time Trial skip draft & building
     if (this.settings.gameMode === 'classic_race' || this.settings.gameMode === 'time_trial') {
@@ -877,7 +915,7 @@ export class GameRoom {
     const res = validateTrapPlacement({
       trapId: payload.trapId,
       position: payload.position,
-      rotationY: payload.rotationY,
+      rotationY: normalizeRotationY(payload.rotationY),
       track: this.track,
       existingTraps: this.traps,
       existingGadgets: this.gadgets,
@@ -911,7 +949,7 @@ export class GameRoom {
         y: res.resolvedY ?? payload.position.y,
         z: payload.position.z,
       },
-      rotationY: payload.rotationY,
+      rotationY: normalizeRotationY(payload.rotationY),
       trackProgress: res.trackProgress ?? 0.5,
       sectionIndex: res.sectionIndex ?? 0,
       phaseOffset: Math.random() * 3.14,
@@ -954,7 +992,7 @@ export class GameRoom {
     const res = validateGadgetPlacement({
       gadgetId: payload.gadgetId,
       position: payload.position,
-      rotationY: payload.rotationY,
+      rotationY: normalizeRotationY(payload.rotationY),
       track: this.track,
       existingTraps: this.traps,
       existingGadgets: this.gadgets,
@@ -988,7 +1026,7 @@ export class GameRoom {
         y: res.resolvedY ?? payload.position.y,
         z: payload.position.z,
       },
-      rotationY: payload.rotationY,
+      rotationY: normalizeRotationY(payload.rotationY),
       trackProgress: res.trackProgress ?? 0.5,
       sectionIndex: res.sectionIndex ?? 0,
       phaseOffset: Math.random() * 3.14,
@@ -1361,6 +1399,7 @@ export class GameRoom {
     this.tickRateWindowStartMs = this.simLastTimeMs;
     this.tickRateWindowCount = 0;
     this.measuredServerTickHz = 60;
+    this.recordedFinishersThisRound.clear();
 
     for (const p of this.players.values()) {
       p.inputQueue = [];
@@ -1439,7 +1478,11 @@ export class GameRoom {
   ): string {
     const prefix = eliminated ? '[ELIMINATED] ' : '';
     let base: string;
-    if (cause === 'trap' && trapName) {
+    if (cause === 'destroyed' && trapName) {
+      base = attackerName
+        ? `${victimName} was blown up by ${attackerName}'s ${trapName}`
+        : `${victimName} was destroyed by ${trapName}`;
+    } else if (cause === 'trap' && trapName) {
       base = attackerName
         ? `${victimName} was knocked off by ${attackerName}'s ${trapName}`
         : `${victimName} was hit by ${trapName}`;
@@ -1618,6 +1661,7 @@ export class GameRoom {
         );
       }
 
+      const effWeather = resolveWeatherPhysics(this.activeWeather, this.settings.weatherPhysicsEnabled);
       stepVehiclePhysics(v, input, this.track, {
         dt: FIXED_DT,
         nitroStrength: this.settings.nitroStrength,
@@ -1627,6 +1671,8 @@ export class GameRoom {
         turboDurationSec: this.settings.turboDurationSec,
         turboRechargeEnabled: this.settings.turboRechargeEnabled,
         maxBoostedSpeedKmh: this.settings.maxBoostedSpeedKmh,
+        weatherTractionMul: effWeather.tractionMul,
+        weatherBrakeMul: effWeather.brakeMul,
         jumpForce: this.settings.jumpForce,
         jumpCooldownSec: this.settings.jumpCooldownSec,
         respawnPenaltySec: this.settings.respawnPenaltySec,
@@ -1681,9 +1727,64 @@ export class GameRoom {
         }
       }
 
-      if (v.state.finished && !this.postFinishActive) {
-        this.postFinishActive = true;
-        this.postFinishTimeLeftSec = this.settings.postFinishGraceSec;
+      if (v.state.finished) {
+        if (!this.postFinishActive) {
+          this.postFinishActive = true;
+          this.postFinishTimeLeftSec = this.settings.postFinishGraceSec;
+        }
+        if (
+          !p.isBot &&
+          !this.recordedFinishersThisRound.has(p.id) &&
+          v.state.finishTimeMs >= 3000 &&
+          v.state.checkpointIndex >= this.track.checkpoints.length
+        ) {
+          this.recordedFinishersThisRound.add(p.id);
+          const customMeta = this.db?.getCustomMap(this.track.id);
+          const isCustomMap = Boolean(customMeta);
+          const mapVersion = getMapVersion(this.track.id, customMeta?.version);
+          const effSettings: RoomSettings = { ...this.settings, weather: this.activeWeather };
+          const classification = classifyRecordAttempt(
+            effSettings,
+            this.traps.length,
+            this.gadgets.length,
+            isCustomMap
+          );
+          if (p.accountId && this.db) {
+            const pbRes = this.db.upsertMapRecord({
+              mapId: this.track.id,
+              category: classification.category,
+              mapVersion,
+              accountId: p.accountId,
+              playerName: p.name,
+              vehicleModelId: p.customization.modelId,
+              timeMs: v.state.finishTimeMs,
+              maxSpeedKmh: this.settings.maxSpeedKmh,
+              turboSpeedBonusKmh: this.settings.turboSpeedBonusKmh,
+              turboDurationSec: this.settings.turboDurationSec,
+              respawnsUsed: this.respawnsConsumedByPlayer.get(p.id) ?? 0,
+              weather: this.activeWeather,
+              configFingerprint: classification.fingerprint,
+            });
+            if (pbRes.isNewPb && p.socketId && this.io) {
+              this.io.to(p.socketId).emit('record:newPb', {
+                mapId: this.track.id,
+                mapName: this.track.name,
+                timeMs: Math.round(v.state.finishTimeMs),
+                category: classification.category,
+                isSessionOnly: false,
+              });
+            }
+          } else if (p.socketId && this.io) {
+            // Guests remain strictly ephemeral (never written to SQLite map_records)
+            this.io.to(p.socketId).emit('record:newPb', {
+              mapId: this.track.id,
+              mapName: this.track.name,
+              timeMs: Math.round(v.state.finishTimeMs),
+              category: classification.category,
+              isSessionOnly: true,
+            });
+          }
+        }
       }
     }
 

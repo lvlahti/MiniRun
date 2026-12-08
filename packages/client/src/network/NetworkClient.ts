@@ -177,4 +177,8 @@ export class NetworkClient {
   sendInput(input: InputFrame): void {
     this.socket.emit('race:input', input);
   }
+
+  updateName(name: string): void {
+    this.socket.emit('room:updateName', name);
+  }
 }

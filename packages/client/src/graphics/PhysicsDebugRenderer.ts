@@ -1,5 +1,16 @@
 import * as THREE from 'three';
-import { TrackDefinition, VEHICLE_CATALOG, VehicleSimContext } from '@rouzrun/shared';
+import {
+  ColliderVolume,
+  GadgetDynamicState,
+  GadgetInstance,
+  TrackDefinition,
+  TrapDynamicState,
+  TrapInstance,
+  VehicleSimContext,
+  getGadgetColliders,
+  getTrapColliders,
+  getVehicleOBBFromState,
+} from '@rouzrun/shared';
 
 export interface PhysicsDebugVisualFlags {
   colliders: boolean;
@@ -35,6 +46,8 @@ export class PhysicsDebugRenderer {
   private roadPatchTrackId = '';
   private boundsGroup = new THREE.Group();
   private boundsTrackKey = '';
+  private zonesGroup = new THREE.Group();
+  private zoneFrame = 0;
 
   private scratchDir = new THREE.Vector3();
 
@@ -62,6 +75,7 @@ export class PhysicsDebugRenderer {
     );
     this.group.add(this.velArrow);
     this.group.add(this.boundsGroup);
+    this.group.add(this.zonesGroup);
 
     const sphereGeo = new THREE.SphereGeometry(0.1, 8, 8);
     for (let i = 0; i < 4; i++) {
@@ -89,18 +103,74 @@ export class PhysicsDebugRenderer {
     this.group.visible = vis;
   }
 
-  update(ctx: VehicleSimContext | null, track: TrackDefinition): void {
+  update(
+    ctx: VehicleSimContext | null,
+    track: TrackDefinition,
+    traps?: Array<{ trap: TrapInstance; dyn?: TrapDynamicState }>,
+    gadgets?: Array<{ gadget: GadgetInstance; dyn?: GadgetDynamicState }>
+  ): void {
     if (!this.group.visible || !ctx) return;
 
     const st = ctx.state;
-    const model = VEHICLE_CATALOG[ctx.customization.modelId] ?? VEHICLE_CATALOG.sports;
+    const obb = getVehicleOBBFromState(st, ctx.customization.modelId);
 
-    // 1. Vehicle collider wireframe
+    // 1. Vehicle collider wireframe (matches physical chassis OBB exactly)
     this.vehicleColliderBox.visible = this.flags.colliders;
     if (this.flags.colliders) {
-      this.vehicleColliderBox.position.set(st.position.x, st.position.y + 0.32, st.position.z);
+      this.vehicleColliderBox.position.set(st.position.x, obb.cy, st.position.z);
       this.vehicleColliderBox.rotation.set(st.pitch, st.yaw, st.roll, 'YXZ');
-      this.vehicleColliderBox.scale.set(model.width / 1.3, model.height / 0.9, model.length / 2.5);
+      this.vehicleColliderBox.scale.set(
+        (obb.halfX * 2) / 1.3,
+        (obb.halfY * 2) / 0.9,
+        (obb.halfZ * 2) / 2.5
+      );
+    }
+
+    // 1b. Multi-part Trap & Gadget collider wireframes (red=lethal, amber=base, cyan=trigger, green=driveable)
+    this.zonesGroup.visible = this.flags.trapGadgetZones;
+    if (this.flags.trapGadgetZones && (++this.zoneFrame % 3 === 1)) {
+      this.zonesGroup.clear();
+      const vols: ColliderVolume[] = [];
+      if (traps) {
+        for (const item of traps) {
+          vols.push(...getTrapColliders(item.trap, item.dyn));
+        }
+      }
+      if (gadgets) {
+        for (const item of gadgets) {
+          vols.push(...getGadgetColliders(item.gadget, item.dyn));
+        }
+      }
+      const roleColors: Record<string, string> = {
+        lethal: '#ef4444',
+        solid_base: '#f59e0b',
+        trigger: '#38bdf8',
+        driveable: '#22c55e',
+      };
+      for (const v of vols) {
+        const col = v.active ? roleColors[v.role] ?? '#ffffff' : '#64748b';
+        const mat = new THREE.LineBasicMaterial({ color: col, transparent: true, opacity: v.active ? 0.85 : 0.3 });
+        if (v.kind === 'sphere') {
+          const r = v.radius ?? 0.6;
+          const m = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.OctahedronGeometry(r, 1)), mat);
+          m.position.set(v.position.x, v.position.y, v.position.z);
+          this.zonesGroup.add(m);
+        } else if (v.kind === 'cylinder') {
+          const r = v.radius ?? 1;
+          const h = v.height ?? 1.5;
+          const m = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.CylinderGeometry(r, r, h, 12)), mat);
+          m.position.set(v.position.x, v.position.y + h * 0.5, v.position.z);
+          this.zonesGroup.add(m);
+        } else if (v.kind === 'box') {
+          const m = new THREE.LineSegments(
+            new THREE.EdgesGeometry(new THREE.BoxGeometry((v.halfX ?? 0.8) * 2, (v.halfY ?? 0.8) * 2, (v.halfZ ?? 0.8) * 2)),
+            mat
+          );
+          m.position.set(v.position.x, v.position.y + (v.halfY ?? 0.4), v.position.z);
+          m.rotation.y = v.rotationY ?? 0;
+          this.zonesGroup.add(m);
+        }
+      }
     }
 
     // 2. Center of mass sphere
