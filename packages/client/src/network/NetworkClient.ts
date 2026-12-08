@@ -41,6 +41,7 @@ export class NetworkClient {
     this.socket = io(cfg.url, {
       path: cfg.socketPath,
       transports: ['websocket', 'polling'],
+      withCredentials: true,
       autoConnect: true,
     });
 

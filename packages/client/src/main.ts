@@ -15,8 +15,10 @@ import {
 } from '@rouzrun/shared';
 import { AudioManager } from './audio/AudioManager.js';
 import { BuildToolKind, GameEngine } from './engine/GameEngine.js';
+import { getLocale, onLocaleChange, setLocale } from './i18n/i18n.js';
 import { InputManager } from './input/InputManager.js';
 import { NetworkClient } from './network/NetworkClient.js';
+import { bootstrapClientConfigAndAuth, openAccountModal } from './ui/AccountModal.js';
 import { BuilderTab, renderBuilderUI, updateBuilderBanner } from './ui/BuilderUI.js';
 import { renderDraftUI } from './ui/DraftUI.js';
 import { renderGarageUI } from './ui/GarageUI.js';
@@ -117,7 +119,8 @@ class RouzRunApp {
       },
       onPracticeMaxSpeed: (kmh) => {
         this.engine.practiceSettings.maxSpeedKmh = kmh;
-        this.engine.practiceSettings.maxBoostedSpeedKmh = Math.round(kmh * 1.38);
+        this.engine.practiceSettings.maxBoostedSpeedKmh =
+          kmh + (this.engine.practiceSettings.turboSpeedBonusKmh ?? 20);
         showToast(`Sandbox Max Speed: ${kmh} km/h`, 'info');
       },
       onPracticeClearAll: () => {
@@ -152,6 +155,22 @@ class RouzRunApp {
     });
 
     this.showMainMenu();
+
+    onLocaleChange(() => {
+      if (this.screen === 'menu') {
+        this.showMainMenu();
+      } else if (this.screen === 'room' && this.room) {
+        this.syncViewToRoomState();
+      }
+    });
+
+    bootstrapClientConfigAndAuth(this.net).then(({ auth }) => {
+      if (auth.authenticated && auth.account) {
+        this.profileId = auth.account.accountId;
+        this.playerName = auth.account.displayName;
+      }
+      if (this.screen === 'menu') this.showMainMenu();
+    });
 
     // Auto-join if ?join=CODE is in URL
     const joinCode = new URLSearchParams(window.location.search).get('join');
@@ -708,6 +727,14 @@ class RouzRunApp {
         onProfile: () => {
           openProfileAndLeaderboardModal(this.net, this.profileId, this.playerName);
         },
+        onAccount: () => {
+          openAccountModal(this.net, () => {
+            this.showMainMenu();
+          });
+        },
+        onToggleLang: () => {
+          setLocale(getLocale() === 'en' ? 'fa' : 'en');
+        },
         onSettings: () => {
           openSettingsModal(this.engine, this.audio, this.input);
         },
@@ -854,7 +881,8 @@ class RouzRunApp {
           },
           onSandboxMaxSpeed: (kmh) => {
             this.engine.practiceSettings.maxSpeedKmh = kmh;
-            this.engine.practiceSettings.maxBoostedSpeedKmh = Math.round(kmh * 1.38);
+            this.engine.practiceSettings.maxBoostedSpeedKmh =
+              kmh + (this.engine.practiceSettings.turboSpeedBonusKmh ?? 20);
             drawPracticeBuild();
           },
           onSandboxClearTraps: () => {

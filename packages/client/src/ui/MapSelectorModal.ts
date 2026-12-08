@@ -59,7 +59,7 @@ export class MapSelectorModal {
           </div>
         </div>
 
-        <div style="display:grid;gap:16px;">
+        <div style="display:grid;gap:16px;" id="ms-lists-wrap">
           ${groups
             .map(
               (g) => `
@@ -98,6 +98,7 @@ export class MapSelectorModal {
             )
             .join('')}
         </div>
+        <div id="ms-custom-wrap" style="margin-top:16px;"></div>
       </div>
     `;
 
@@ -134,6 +135,50 @@ export class MapSelectorModal {
         this.close();
       });
     });
+
+    // Fetch server custom maps & render Custom Maps section
+    const customWrap = overlay.querySelector('#ms-custom-wrap');
+    if (customWrap) {
+      fetch('/api/maps')
+        .then((r) => (r.ok ? r.json() : []))
+        .then((rows: Array<{ id: string; name: string; author: string; definition: TrackDefinition }>) => {
+          if (!Array.isArray(rows) || rows.length === 0) return;
+          customWrap.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;">
+              <h3 style="margin:0;color:var(--accent-yellow);font-size:16px;">🛠️ Community & Custom Maps (${rows.length})</h3>
+              <span style="font-size:12px;color:var(--text-muted);">Created in 3D Map Editor</span>
+            </div>
+            <div class="map-selector-grid">
+              ${rows
+                .map((row) => {
+                  const thumb = renderMapThumbnailDataUrl(row.definition);
+                  const isSel = row.id === selectedMapId;
+                  return `
+                  <div class="map-card custom-map-card ${isSel ? 'selected' : ''}" data-map-id="${row.id}">
+                    <img src="${thumb}" alt="${row.name}" class="map-card-thumb" />
+                    <div class="map-card-body">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                        <b style="font-size:15px;color:#fff;">${row.name}</b>
+                        <span class="badge-chip">${row.definition.difficulty}</span>
+                      </div>
+                      <div style="font-size:11.5px;color:var(--text-muted);">By ${row.author} • 📏 ${row.definition.routeLengthMeters ?? 400}m</div>
+                    </div>
+                  </div>
+                `;
+                })
+                .join('')}
+            </div>
+          `;
+          customWrap.querySelectorAll('.custom-map-card').forEach((card) => {
+            card.addEventListener('click', () => {
+              this.audio.playClick();
+              onSelect((card as HTMLElement).dataset.mapId!);
+              this.close();
+            });
+          });
+        })
+        .catch(() => {});
+    }
   }
 
   close(): void {

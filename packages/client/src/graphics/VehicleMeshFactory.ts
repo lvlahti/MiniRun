@@ -3,9 +3,13 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { VEHICLE_CATALOG, VEHICLE_SCALE, VehicleCustomization, WheelStyle } from '@rouzrun/shared';
 import { getNumberDecalTexture } from './Textures.js';
 
+import { VehicleFlagInstance, attachOrUpdateVehicleFlag } from './FlagClothSystem.js';
+
 export interface VehicleRig {
   root: THREE.Group;
   bodyGroup: THREE.Group;
+  flagAnchor: THREE.Group;
+  flagInstance: VehicleFlagInstance | null;
   wheels: THREE.Group[];
   wheelMounts: THREE.Group[];
   wheelRestY: number[];
@@ -519,6 +523,260 @@ export function createVehicleMesh(custom: VehicleCustomization): VehicleRig {
       break;
     }
 
+    case 'mini_formula': {
+      wheelRadius = 0.46;
+      trackHalfX = 1.04;
+      wheelBaseZ = 1.25;
+      yRoof = 1.02;
+      zBack = -1.62;
+      const tub = new THREE.Mesh(rBox(0.95, 0.44, 3.2, 0.2), primMat);
+      tub.position.y = 0.52;
+      tub.castShadow = true;
+      const nose = new THREE.Mesh(rBox(0.58, 0.26, 1.35, 0.14), secMat);
+      nose.position.set(0, 0.48, 1.32);
+      const frontWing = new THREE.Mesh(rBox(2.05, 0.12, 0.48, 0.05), secMat);
+      frontWing.position.set(0, 0.34, 1.72);
+      const halo = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.08, 10, 18, Math.PI), darkMat);
+      halo.rotation.x = Math.PI * 0.35;
+      halo.position.set(0, 0.85, 0.15);
+      const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 12), secMat);
+      helmet.position.set(0, 0.92, -0.08);
+      bodyGroup.add(tub, nose, frontWing, halo, helmet);
+      addCuteFace(bodyGroup, secMat, 1.85, 0.48, 0.38, 0.92);
+      break;
+    }
+
+    case 'mini_hatch': {
+      wheelRadius = 0.46;
+      trackHalfX = 0.96;
+      wheelBaseZ = 1.04;
+      yRoof = 1.42;
+      zBack = -1.42;
+      const body = new THREE.Mesh(rBox(1.88, 0.72, 3.1, 0.3), primMat);
+      body.position.y = 0.68;
+      body.castShadow = true;
+      const hatch = new THREE.Mesh(rBox(1.62, 0.62, 1.95, 0.28), primMat);
+      hatch.position.set(0, 1.22, -0.2);
+      const win = new THREE.Mesh(rBox(1.66, 0.36, 1.65, 0.14), glassMat);
+      win.position.set(0, 1.24, -0.15);
+      bodyGroup.add(body, hatch, win);
+      addCuteFace(bodyGroup, secMat, 1.48, 0.7, 0.56, 1.0);
+      addFenderArches(bodyGroup, secMat, trackHalfX, wheelBaseZ, wheelRadius * 0.78, wheelRadius);
+      break;
+    }
+
+    case 'bubble_car': {
+      wheelRadius = 0.45;
+      trackHalfX = 0.94;
+      wheelBaseZ = 0.98;
+      yRoof = 1.48;
+      zBack = -1.35;
+      const pod = new THREE.Mesh(new THREE.SphereGeometry(1.15, 22, 16), primMat);
+      pod.scale.set(0.88, 0.68, 1.25);
+      pod.position.set(0, 0.8, 0);
+      pod.castShadow = true;
+      const dome = new THREE.Mesh(new THREE.SphereGeometry(0.86, 20, 14), glassMat);
+      dome.scale.set(0.92, 0.85, 1.08);
+      dome.position.set(0, 1.12, 0.05);
+      bodyGroup.add(pod, dome);
+      addCuteFace(bodyGroup, secMat, 1.32, 0.72, 0.52, 0.95);
+      break;
+    }
+
+    case 'retro_muscle': {
+      wheelRadius = 0.5;
+      trackHalfX = 1.02;
+      wheelBaseZ = 1.22;
+      yRoof = 1.26;
+      zBack = -1.7;
+      const body = new THREE.Mesh(rBox(1.98, 0.72, 3.85, 0.24), primMat);
+      body.position.y = 0.68;
+      body.castShadow = true;
+      const stripe = new THREE.Mesh(rBox(0.55, 0.76, 3.8, 0.1), secMat);
+      stripe.position.y = 0.68;
+      const blower = new THREE.Mesh(rBox(0.46, 0.3, 0.55, 0.08), darkMat);
+      blower.position.set(0, 1.14, 0.98);
+      const roof = new THREE.Mesh(rBox(1.62, 0.5, 1.45, 0.22), primMat);
+      roof.position.set(0, 1.2, -0.2);
+      const win = new THREE.Mesh(rBox(1.66, 0.3, 1.2, 0.12), glassMat);
+      win.position.set(0, 1.2, -0.14);
+      bodyGroup.add(body, stripe, blower, roof, win);
+      addCuteFace(bodyGroup, secMat, 1.88, 0.72, 0.56, 1.05);
+      break;
+    }
+
+    case 'drift_coupe': {
+      wheelRadius = 0.48;
+      trackHalfX = 1.04;
+      wheelBaseZ = 1.18;
+      yRoof = 1.24;
+      zBack = -1.66;
+      const body = new THREE.Mesh(rBox(2.02, 0.62, 3.7, 0.24), primMat);
+      body.position.y = 0.64;
+      body.castShadow = true;
+      const splitter = new THREE.Mesh(rBox(2.06, 0.12, 0.5, 0.04), secMat);
+      splitter.position.set(0, 0.34, 1.72);
+      const cabin = new THREE.Mesh(rBox(1.56, 0.48, 1.55, 0.22), glassMat);
+      cabin.position.set(0, 1.1, -0.14);
+      const roof = new THREE.Mesh(rBox(1.44, 0.14, 1.25, 0.06), primMat);
+      roof.position.set(0, 1.32, -0.18);
+      bodyGroup.add(body, splitter, cabin, roof);
+      addCuteFace(bodyGroup, secMat, 1.82, 0.64, 0.54, 1.0);
+      addFenderArches(bodyGroup, secMat, trackHalfX, wheelBaseZ, wheelRadius * 0.78, wheelRadius);
+      break;
+    }
+
+    case 'explorer_jeep': {
+      wheelRadius = 0.56;
+      trackHalfX = 1.04;
+      wheelBaseZ = 1.18;
+      yRoof = 1.66;
+      zBack = -1.58;
+      const chassis = new THREE.Mesh(rBox(1.9, 0.72, 3.55, 0.22), primMat);
+      chassis.position.y = 0.78;
+      chassis.castShadow = true;
+      const cab = new THREE.Mesh(rBox(1.68, 0.66, 2.05, 0.18), primMat);
+      cab.position.set(0, 1.38, -0.2);
+      const win = new THREE.Mesh(rBox(1.72, 0.4, 1.75, 0.12), glassMat);
+      win.position.set(0, 1.38, -0.15);
+      const spare = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.28, 16), darkMat);
+      spare.rotation.x = Math.PI / 2;
+      spare.position.set(0, 0.92, -1.85);
+      bodyGroup.add(chassis, cab, win, spare);
+      addCuteFace(bodyGroup, secMat, 1.72, 0.82, 0.56, 1.02);
+      break;
+    }
+
+    case 'camper_van': {
+      wheelRadius = 0.5;
+      trackHalfX = 1.02;
+      wheelBaseZ = 1.22;
+      yRoof = 1.84;
+      zBack = -1.66;
+      const vanLower = new THREE.Mesh(rBox(1.95, 0.78, 3.75, 0.28), primMat);
+      vanLower.position.y = 0.72;
+      vanLower.castShadow = true;
+      const vanUpper = new THREE.Mesh(rBox(1.88, 0.74, 3.55, 0.28), secMat);
+      vanUpper.position.y = 1.38;
+      const win = new THREE.Mesh(rBox(1.92, 0.36, 3.1, 0.14), glassMat);
+      win.position.y = 1.4;
+      const surfboard = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 1.75, 6, 12), cuteMat('#facc15'));
+      surfboard.rotation.x = Math.PI / 2;
+      surfboard.scale.set(1.2, 1.0, 0.3);
+      surfboard.position.set(0, 1.88, -0.1);
+      bodyGroup.add(vanLower, vanUpper, win, surfboard);
+      addCuteFace(bodyGroup, secMat, 1.84, 0.72, 0.56, 1.02);
+      break;
+    }
+
+    case 'fire_truck': {
+      wheelRadius = 0.54;
+      trackHalfX = 1.04;
+      wheelBaseZ = 1.24;
+      yRoof = 1.86;
+      zBack = -1.7;
+      const hull = new THREE.Mesh(rBox(1.98, 0.9, 3.85, 0.24), primMat);
+      hull.position.y = 0.84;
+      hull.castShadow = true;
+      const cab = new THREE.Mesh(rBox(1.86, 0.72, 1.4, 0.22), primMat);
+      cab.position.set(0, 1.46, 0.92);
+      const win = new THREE.Mesh(rBox(1.9, 0.38, 0.95, 0.12), glassMat);
+      win.position.set(0, 1.48, 0.98);
+      const ladder = new THREE.Mesh(rBox(0.65, 0.18, 2.3, 0.05), secMat);
+      ladder.position.set(0, 1.46, -0.78);
+      ladder.rotation.x = -0.14;
+      const sirenBar = new THREE.Mesh(rBox(1.1, 0.22, 0.35, 0.08), cuteMat('#ef4444'));
+      sirenBar.position.set(0, 1.9, 0.95);
+      sirenLight = sirenBar;
+      bodyGroup.add(hull, cab, win, ladder, sirenBar);
+      addCuteFace(bodyGroup, secMat, 1.88, 0.86, 0.56, 1.05);
+      break;
+    }
+
+    case 'delivery_van': {
+      wheelRadius = 0.5;
+      trackHalfX = 1.0;
+      wheelBaseZ = 1.2;
+      yRoof = 1.78;
+      zBack = -1.64;
+      const cab = new THREE.Mesh(rBox(1.85, 1.0, 1.35, 0.25), primMat);
+      cab.position.set(0, 0.88, 1.05);
+      const box = new THREE.Mesh(rBox(1.96, 1.22, 2.35, 0.2), secMat);
+      box.position.set(0, 1.06, -0.58);
+      box.castShadow = true;
+      const win = new THREE.Mesh(rBox(1.88, 0.38, 0.85, 0.12), glassMat);
+      win.position.set(0, 1.15, 1.18);
+      bodyGroup.add(cab, box, win);
+      addCuteFace(bodyGroup, secMat, 1.7, 0.72, 0.54, 1.0);
+      break;
+    }
+
+    case 'electric_bolt': {
+      wheelRadius = 0.47;
+      trackHalfX = 0.98;
+      wheelBaseZ = 1.14;
+      yRoof = 1.2;
+      zBack = -1.58;
+      const pod = new THREE.Mesh(rBox(1.88, 0.58, 3.5, 0.28), primMat);
+      pod.position.y = 0.62;
+      pod.castShadow = true;
+      const glass = new THREE.Mesh(new THREE.SphereGeometry(0.82, 18, 12), glassMat);
+      glass.scale.set(0.95, 0.62, 1.38);
+      glass.position.set(0, 0.98, 0);
+      const lightbar = new THREE.Mesh(rBox(1.4, 0.1, 0.2, 0.04), cuteMat('#38bdf8', 0.15, 0.4));
+      lightbar.position.set(0, 0.74, 1.72);
+      bodyGroup.add(pod, glass, lightbar);
+      addCuteFace(bodyGroup, secMat, 1.72, 0.62, 0.54, 1.0);
+      break;
+    }
+
+    case 'duck_mobile': {
+      wheelRadius = 0.48;
+      trackHalfX = 0.98;
+      wheelBaseZ = 1.12;
+      yRoof = 1.48;
+      zBack = -1.52;
+      const duckMat = cuteMat(custom.primaryColor === '#ffffff' ? '#facc15' : custom.primaryColor);
+      const body = new THREE.Mesh(new THREE.SphereGeometry(1.12, 20, 14), duckMat);
+      body.scale.set(0.86, 0.65, 1.38);
+      body.position.set(0, 0.78, 0);
+      body.castShadow = true;
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.58, 16, 12), duckMat);
+      head.position.set(0, 1.34, 0.78);
+      const bill = new THREE.Mesh(new THREE.CapsuleGeometry(0.24, 0.45, 6, 10), cuteMat('#f97316'));
+      bill.rotation.x = Math.PI / 2;
+      bill.scale.set(1.25, 1.0, 0.55);
+      bill.position.set(0, 1.24, 1.38);
+      const wingL = new THREE.Mesh(rBox(0.25, 0.46, 1.1, 0.1), secMat);
+      wingL.position.set(-0.92, 0.82, -0.1);
+      const wingR = wingL.clone();
+      wingR.position.x = 0.92;
+      bodyGroup.add(body, head, bill, wingL, wingR);
+      addCuteFace(bodyGroup, secMat, 1.34, 1.36, 0.38, 0.85);
+      break;
+    }
+
+    case 'dino_mobile': {
+      wheelRadius = 0.5;
+      trackHalfX = 1.0;
+      wheelBaseZ = 1.18;
+      yRoof = 1.54;
+      zBack = -1.6;
+      const body = new THREE.Mesh(rBox(1.84, 0.78, 3.55, 0.34), primMat);
+      body.position.y = 0.76;
+      body.castShadow = true;
+      const snout = new THREE.Mesh(rBox(1.36, 0.56, 1.1, 0.24), primMat);
+      snout.position.set(0, 1.02, 1.35);
+      for (let s = 0; s < 4; s++) {
+        const spike = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.48, 8), secMat);
+        spike.position.set(0, 1.32 - s * 0.08, 0.45 - s * 0.52);
+        bodyGroup.add(spike);
+      }
+      bodyGroup.add(body, snout);
+      addCuteFace(bodyGroup, secMat, 1.82, 1.04, 0.52, 0.98);
+      break;
+    }
+
     case 'sports':
     default: {
       yRoof = 1.28;
@@ -632,9 +890,30 @@ export function createVehicleMesh(custom: VehicleCustomization): VehicleRig {
   shieldMesh.visible = false;
   chassisGroup.add(shieldMesh);
 
+  // Rear flagpole mount anchor (scaled inversely back to world-size cloth simulation)
+  const flagAnchor = new THREE.Group();
+  const rawOffset = def.flagMountOffset;
+  flagAnchor.position.set(
+    rawOffset.x / VEHICLE_SCALE,
+    rawOffset.y / VEHICLE_SCALE,
+    rawOffset.z / VEHICLE_SCALE
+  );
+  flagAnchor.scale.setScalar(1 / VEHICLE_SCALE);
+  bodyGroup.add(flagAnchor);
+
+  const flagInstance = attachOrUpdateVehicleFlag(
+    flagAnchor,
+    null,
+    custom.modelId,
+    custom.flag,
+    true
+  );
+
   return {
     root,
     bodyGroup,
+    flagAnchor,
+    flagInstance,
     wheels,
     wheelMounts,
     wheelRestY,

@@ -27,6 +27,7 @@ coverage/
 
 # Logs & OS Artifacts
 *.log
-npm-debug.log*
+*.pid
+dev-*.log
 .DS_Store
 Thumbs.db

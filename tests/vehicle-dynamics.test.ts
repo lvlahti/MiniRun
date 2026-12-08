@@ -198,13 +198,16 @@ describe('Vehicle Dynamics Overhaul', () => {
   });
 
   it('supports controlled drifting with nitro generation and stable recovery', () => {
-    const ctx = createInitialVehicleContext('drift', 0, arena, createDefaultCustomization(0));
-    ctx.state.nitro = 20;
+    const ctx = createInitialVehicleContext('drift', 0, arena, createDefaultCustomization(0), {
+      turboDurationSec: 3,
+      turboRemainingSec: 0.6,
+    });
     for (let i = 0; i < 70; i++) {
       stepVehiclePhysics(ctx, makeInput(i + 1, { throttle: 1 }), arena, {
         dt: FIXED_DT,
         raceElapsedMs: i * 16.67,
         allowControl: true,
+        turboRechargeEnabled: true,
       });
     }
     const nitroBefore = ctx.state.nitro;
@@ -217,6 +220,7 @@ describe('Vehicle Dynamics Overhaul', () => {
         dt: FIXED_DT,
         raceElapsedMs: 1200 + i * 16.67,
         allowControl: true,
+        turboRechargeEnabled: true,
       });
       if (ctx.state.isDrifting) driftedTicks += 1;
       maxDriftAngle = Math.max(maxDriftAngle, Math.abs(ctx.state.driftAngle));

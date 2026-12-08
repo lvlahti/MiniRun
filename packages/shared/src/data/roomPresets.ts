@@ -97,12 +97,22 @@ export function sanitizeRoomSettings(
     const snapped = Math.round(patch.maxSpeedKmh / 5) * 5;
     s.maxSpeedKmh = Math.max(30, Math.min(180, snapped));
   }
-  if (typeof patch.maxBoostedSpeedKmh === 'number') {
-    const snapped = Math.round(patch.maxBoostedSpeedKmh / 5) * 5;
-    s.maxBoostedSpeedKmh = Math.max(s.maxSpeedKmh, Math.min(220, snapped));
-  } else {
-    s.maxBoostedSpeedKmh = Math.max(s.maxSpeedKmh, Math.min(220, s.maxBoostedSpeedKmh));
+  if (typeof patch.turboSpeedBonusKmh === 'number') {
+    const snappedBonus = Math.round(patch.turboSpeedBonusKmh / 5) * 5;
+    s.turboSpeedBonusKmh = Math.max(0, Math.min(100, snappedBonus));
+  } else if (typeof patch.maxBoostedSpeedKmh === 'number') {
+    const diff = Math.max(0, patch.maxBoostedSpeedKmh - s.maxSpeedKmh);
+    const snappedBonus = Math.round(diff / 5) * 5;
+    s.turboSpeedBonusKmh = Math.max(0, Math.min(100, snappedBonus));
   }
+  if (typeof patch.turboDurationSec === 'number') {
+    const snappedDur = Math.round(patch.turboDurationSec * 2) / 2;
+    s.turboDurationSec = Math.max(0, Math.min(30, snappedDur));
+  }
+  if (typeof patch.turboRechargeEnabled === 'boolean') {
+    s.turboRechargeEnabled = patch.turboRechargeEnabled;
+  }
+  s.maxBoostedSpeedKmh = s.maxSpeedKmh + s.turboSpeedBonusKmh;
 
   if (typeof patch.nitroEnabled === 'boolean') s.nitroEnabled = patch.nitroEnabled;
   if (typeof patch.powerUpsEnabled === 'boolean') s.powerUpsEnabled = patch.powerUpsEnabled;
@@ -166,7 +176,10 @@ export const DEFAULT_BUILTIN_ROOM_PRESETS: SavedRoomPreset[] = [
     settings: {
       gameMode: 'party_draft',
       maxSpeedKmh: 80,
-      maxBoostedSpeedKmh: 105,
+      turboSpeedBonusKmh: 20,
+      turboDurationSec: 3,
+      turboRechargeEnabled: false,
+      maxBoostedSpeedKmh: 100,
       respawnsPerRound: 5,
       rounds: 5,
       draftMethod: 'competitive',
@@ -183,6 +196,9 @@ export const DEFAULT_BUILTIN_ROOM_PRESETS: SavedRoomPreset[] = [
     settings: {
       gameMode: 'party_draft',
       maxSpeedKmh: 105,
+      turboSpeedBonusKmh: 30,
+      turboDurationSec: 4,
+      turboRechargeEnabled: true,
       maxBoostedSpeedKmh: 135,
       respawnsPerRound: 3,
       rounds: 6,
@@ -201,6 +217,9 @@ export const DEFAULT_BUILTIN_ROOM_PRESETS: SavedRoomPreset[] = [
     settings: {
       gameMode: 'party_draft',
       maxSpeedKmh: 95,
+      turboSpeedBonusKmh: 20,
+      turboDurationSec: 2,
+      turboRechargeEnabled: false,
       maxBoostedSpeedKmh: 115,
       respawnsPerRound: 0,
       rounds: 5,
@@ -217,6 +236,9 @@ export const DEFAULT_BUILTIN_ROOM_PRESETS: SavedRoomPreset[] = [
     settings: {
       gameMode: 'party_draft',
       maxSpeedKmh: 160,
+      turboSpeedBonusKmh: 35,
+      turboDurationSec: 4,
+      turboRechargeEnabled: false,
       maxBoostedSpeedKmh: 195,
       respawnsPerRound: 4,
       rounds: 5,
@@ -231,6 +253,9 @@ export const DEFAULT_BUILTIN_ROOM_PRESETS: SavedRoomPreset[] = [
     settings: {
       gameMode: 'free_build',
       maxSpeedKmh: 50,
+      turboSpeedBonusKmh: 15,
+      turboDurationSec: 3,
+      turboRechargeEnabled: false,
       maxBoostedSpeedKmh: 65,
       respawnsPerRound: 3,
       rounds: 5,

@@ -10,6 +10,7 @@ import {
 } from '@rouzrun/shared';
 import { AudioManager } from '../audio/AudioManager.js';
 import { GameEngine, GraphicsQuality } from '../engine/GameEngine.js';
+import { AppLocale, getLocale, setLocale, t } from '../i18n/i18n.js';
 import { DEFAULT_BINDINGS, InputManager, KeyBindings } from '../input/InputManager.js';
 import { NetworkClient } from '../network/NetworkClient.js';
 import { MapSelectorModal } from './MapSelectorModal.js';
@@ -64,6 +65,10 @@ export function openCreateRoomModal(params: {
     (card, close) => {
       card.style.width = 'min(660px, 95vw)';
       card.querySelector('#m-close')!.addEventListener('click', close);
+      card.querySelector('#set-lang')?.addEventListener('change', (e) => {
+        setLocale((e.target as HTMLSelectElement).value as AppLocale);
+        close();
+      });
 
       const renderForm = () => {
         const curMap = getMapById(draftSettings.mapId);
@@ -150,13 +155,25 @@ export function openCreateRoomModal(params: {
                 <button class="btn btn-dark btn-xs spd-pre" data-spd="${SPEED_PRESETS.extreme}">Extreme 160</button>
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end;">
-                <label>Max Boosted Speed (km/h)<input class="field-input" id="cr-bspd" type="number" min="30" max="220" step="5" value="${draftSettings.maxBoostedSpeedKmh}"/></label>
-                <label>Race Timer (s)<input class="field-input" id="cr-rsec" type="number" min="45" max="360" value="${draftSettings.raceDurationSec}"/></label>
+                <label>Turbo Bonus (+<span id="cr-tbonus-val">${draftSettings.turboSpeedBonusKmh ?? 20}</span> km/h)
+                  <input class="field-input" id="cr-tbonus" type="range" min="0" max="100" step="5" value="${draftSettings.turboSpeedBonusKmh ?? 20}"/>
+                </label>
+                <label>Turbo Duration (<span id="cr-tdur-val">${draftSettings.turboDurationSec ?? 3}</span>s)
+                  <input class="field-input" id="cr-tdur" type="range" min="0" max="30" step="0.5" value="${draftSettings.turboDurationSec ?? 3}"/>
+                </label>
                 <button class="btn btn-cyan btn-sm" id="cr-rec-timer">Recommended Timer</button>
               </div>
-              <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
-                <input type="checkbox" id="cr-nitro" ${draftSettings.nitroEnabled ? 'checked' : ''}/> Nitro Boost Enabled
-              </label>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
+                <label>Race Timer (s)<input class="field-input" id="cr-rsec" type="number" min="45" max="360" value="${draftSettings.raceDurationSec}"/></label>
+                <div style="display:grid;gap:4px;font-size:13px;">
+                  <label style="display:flex;align-items:center;gap:8px;">
+                    <input type="checkbox" id="cr-nitro" ${draftSettings.nitroEnabled ? 'checked' : ''}/> Turbo Boost Enabled
+                  </label>
+                  <label style="display:flex;align-items:center;gap:8px;">
+                    <input type="checkbox" id="cr-trecharge" ${draftSettings.turboRechargeEnabled ? 'checked' : ''}/> Recharge Pickups Refill Turbo
+                  </label>
+                </div>
+              </div>
             </div>
           </details>
 
@@ -201,7 +218,10 @@ export function openCreateRoomModal(params: {
           draftSettings.draftMethod = (card.querySelector('#cr-draft-method') as HTMLSelectElement).value as RoomSettings['draftMethod'];
           draftSettings.draftDurationSec = Number((card.querySelector('#cr-draft-sec') as HTMLInputElement).value) || 15;
           draftSettings.maxSpeedKmh = Number((card.querySelector('#cr-spd-num') as HTMLInputElement).value) || 80;
-          draftSettings.maxBoostedSpeedKmh = Number((card.querySelector('#cr-bspd') as HTMLInputElement).value) || 110;
+          draftSettings.turboSpeedBonusKmh = Number((card.querySelector('#cr-tbonus') as HTMLInputElement).value);
+          draftSettings.turboDurationSec = Number((card.querySelector('#cr-tdur') as HTMLInputElement).value);
+          draftSettings.turboRechargeEnabled = (card.querySelector('#cr-trecharge') as HTMLInputElement).checked;
+          draftSettings.maxBoostedSpeedKmh = draftSettings.maxSpeedKmh + draftSettings.turboSpeedBonusKmh;
           draftSettings.raceDurationSec = Number((card.querySelector('#cr-rsec') as HTMLInputElement).value) || 120;
           draftSettings.nitroEnabled = (card.querySelector('#cr-nitro') as HTMLInputElement).checked;
           draftSettings.respawnsPerRound = Number((card.querySelector('#cr-resp-rng') as HTMLInputElement).value);
@@ -225,15 +245,26 @@ export function openCreateRoomModal(params: {
         // Speed slider sync
         const spdRng = card.querySelector('#cr-spd-rng') as HTMLInputElement;
         const spdNum = card.querySelector('#cr-spd-num') as HTMLInputElement;
-        const bSpd = card.querySelector('#cr-bspd') as HTMLInputElement;
         const setSpeed = (val: number) => {
           const clamped = Math.max(30, Math.min(180, Math.round(val / 5) * 5));
           spdRng.value = String(clamped);
           spdNum.value = String(clamped);
-          bSpd.value = String(Math.round(clamped * 1.38));
           draftSettings.maxSpeedKmh = clamped;
-          draftSettings.maxBoostedSpeedKmh = Math.round(clamped * 1.38);
+          draftSettings.maxBoostedSpeedKmh = clamped + (draftSettings.turboSpeedBonusKmh ?? 20);
         };
+        card.querySelector('#cr-tbonus')?.addEventListener('input', (e) => {
+          const v = Number((e.target as HTMLInputElement).value);
+          draftSettings.turboSpeedBonusKmh = v;
+          draftSettings.maxBoostedSpeedKmh = draftSettings.maxSpeedKmh + v;
+          const lbl = card.querySelector('#cr-tbonus-val');
+          if (lbl) lbl.textContent = String(v);
+        });
+        card.querySelector('#cr-tdur')?.addEventListener('input', (e) => {
+          const v = Number((e.target as HTMLInputElement).value);
+          draftSettings.turboDurationSec = v;
+          const lbl = card.querySelector('#cr-tdur-val');
+          if (lbl) lbl.textContent = String(v);
+        });
         spdRng.addEventListener('input', () => setSpeed(Number(spdRng.value)));
         spdNum.addEventListener('change', () => setSpeed(Number(spdNum.value)));
         card.querySelectorAll('.spd-pre').forEach((btn) =>
@@ -380,6 +411,10 @@ export function openRoomBrowserModal(
       };
 
       card.querySelector('#m-close')!.addEventListener('click', close);
+      card.querySelector('#set-lang')?.addEventListener('change', (e) => {
+        setLocale((e.target as HTMLSelectElement).value as AppLocale);
+        close();
+      });
       card.querySelector('#rb-refresh')!.addEventListener('click', refresh);
       card.querySelector('#rb-join-code')!.addEventListener('click', () => {
         const code = (card.querySelector('#rb-code') as HTMLInputElement).value.trim();
@@ -401,10 +436,17 @@ export function openSettingsModal(
   openModal(
     `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-      <h2 style="margin:0;font-family:var(--font-display);color:var(--accent-yellow);">Game Settings</h2>
+      <h2 style="margin:0;font-family:var(--font-display);color:var(--accent-yellow);">${t('settings.title')}</h2>
       <button class="btn btn-dark btn-sm" id="m-close">✕</button>
     </div>
     <div style="display:grid;gap:16px;">
+      <div>
+        <h3 style="margin:0 0 8px;">${t('settings.language')}</h3>
+        <select class="field-select" id="set-lang">
+          <option value="en" ${getLocale() === 'en' ? 'selected' : ''}>English (LTR)</option>
+          <option value="fa" ${getLocale() === 'fa' ? 'selected' : ''}>فارسی — Persian (RTL)</option>
+        </select>
+      </div>
       <div>
         <h3 style="margin:0 0 8px;">Graphics & Camera</h3>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
@@ -440,6 +482,40 @@ export function openSettingsModal(
       </div>
 
       <div>
+        <h3 style="margin:0 0 8px;">Nameplates & Flags</h3>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;font-size:13px;">
+          <label>Nameplate Size
+            <select class="field-select" id="set-np-size">
+              <option value="small" ${engine.nameplates.settings.size === 'small' ? 'selected' : ''}>Small</option>
+              <option value="medium" ${engine.nameplates.settings.size === 'medium' ? 'selected' : ''}>Medium</option>
+              <option value="large" ${engine.nameplates.settings.size === 'large' ? 'selected' : ''}>Large</option>
+            </select>
+          </label>
+          <label>Visibility Distance
+            <select class="field-select" id="set-np-dist">
+              <option value="35" ${engine.nameplates.settings.maxDistance <= 40 ? 'selected' : ''}>Near (35m)</option>
+              <option value="65" ${engine.nameplates.settings.maxDistance > 40 && engine.nameplates.settings.maxDistance <= 80 ? 'selected' : ''}>Normal (65m)</option>
+              <option value="110" ${engine.nameplates.settings.maxDistance > 80 ? 'selected' : ''}>Far (110m)</option>
+            </select>
+          </label>
+        </div>
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:13px;">
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-np-vis" ${engine.nameplates.settings.visible ? 'checked' : ''}/> Show Player Names
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-np-own" ${engine.nameplates.settings.showOwn ? 'checked' : ''}/> Show Own Nameplate
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-np-pos" ${engine.nameplates.settings.showPositionBadge ? 'checked' : ''}/> Show Position (#1)
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;">
+            <input type="checkbox" id="set-opp-flags" ${localStorage.getItem('minirun_show_opponent_flags') !== 'false' ? 'checked' : ''}/> Show Opponent Flags
+          </label>
+        </div>
+      </div>
+
+      <div>
         <h3 style="margin:0 0 8px;">Audio Channels</h3>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
           <label>Master (<span id="aud-master-val">${Math.round(s.master * 100)}</span>%)<input type="range" id="aud-master" min="0" max="1" step="0.05" value="${s.master}" style="width:100%"/></label>
@@ -459,6 +535,10 @@ export function openSettingsModal(
   `,
     (card, close) => {
       card.querySelector('#m-close')!.addEventListener('click', close);
+      card.querySelector('#set-lang')?.addEventListener('change', (e) => {
+        setLocale((e.target as HTMLSelectElement).value as AppLocale);
+        close();
+      });
       card.querySelector('#set-qual')!.addEventListener('change', (e) => {
         engine.applyQuality((e.target as HTMLSelectElement).value as GraphicsQuality);
       });
@@ -490,6 +570,25 @@ export function openSettingsModal(
         engine.camCtrl.shakeIntensity = v;
         const lbl = card.querySelector('#set-shake-val');
         if (lbl) lbl.textContent = String(Math.round(v * 100));
+      });
+
+      const syncNameplatePrefs = () => {
+        engine.nameplates.setSettings({
+          visible: (card.querySelector('#set-np-vis') as HTMLInputElement).checked,
+          size: (card.querySelector('#set-np-size') as HTMLSelectElement).value as 'small' | 'medium' | 'large',
+          maxDistance: Number((card.querySelector('#set-np-dist') as HTMLSelectElement).value) || 65,
+          showOwn: (card.querySelector('#set-np-own') as HTMLInputElement).checked,
+          showPositionBadge: (card.querySelector('#set-np-pos') as HTMLInputElement).checked,
+        });
+      };
+      ['#set-np-vis', '#set-np-size', '#set-np-dist', '#set-np-own', '#set-np-pos'].forEach((id) =>
+        card.querySelector(id)?.addEventListener('change', syncNameplatePrefs)
+      );
+      card.querySelector('#set-opp-flags')?.addEventListener('change', (e) => {
+        localStorage.setItem(
+          'minirun_show_opponent_flags',
+          (e.target as HTMLInputElement).checked ? 'true' : 'false'
+        );
       });
 
       const syncAudio = () => {
@@ -563,11 +662,15 @@ export function openProfileAndLeaderboardModal(net: NetworkClient, playerId: str
   `,
     async (card, close) => {
       card.querySelector('#m-close')!.addEventListener('click', close);
+      card.querySelector('#set-lang')?.addEventListener('change', (e) => {
+        setLocale((e.target as HTMLSelectElement).value as AppLocale);
+        close();
+      });
       const body = card.querySelector('#pl-body')!;
       try {
         const [profRes, lbRes] = await Promise.all([
-          fetch(`${net.apiBase}/api/profile/${encodeURIComponent(playerId)}?name=${encodeURIComponent(playerName)}`),
-          fetch(`${net.apiBase}/api/leaderboard`),
+          fetch(`${net.apiBase}/api/profile/${encodeURIComponent(playerId)}?name=${encodeURIComponent(playerName)}`, { credentials: 'include' }),
+          fetch(`${net.apiBase}/api/leaderboard`, { credentials: 'include' }),
         ]);
         const profile = await profRes.json();
         const lb = await lbRes.json();

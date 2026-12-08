@@ -42,6 +42,7 @@ import {
 } from '@rouzrun/shared';
 import { AudioManager } from '../audio/AudioManager.js';
 import { CameraController, SpectatorMode } from '../graphics/CameraController.js';
+import { NameplateRenderTarget, NameplateSystem } from '../graphics/NameplateSystem.js';
 import {
   GadgetVisualRig,
   createGadgetVisual,
@@ -61,6 +62,7 @@ import {
   updateTrapVisualAnimation,
 } from '../graphics/TrapMeshFactory.js';
 import { VehicleRig, createVehicleMesh } from '../graphics/VehicleMeshFactory.js';
+import { attachOrUpdateVehicleFlag } from '../graphics/FlagClothSystem.js';
 import { InputManager } from '../input/InputManager.js';
 import { ClientSyncController } from '../network/ClientSyncController.js';
 import { NetworkClient } from '../network/NetworkClient.js';
@@ -92,6 +94,7 @@ export class GameEngine {
   readonly camCtrl = new CameraController();
   readonly sync = new ClientSyncController();
   readonly debugRenderer = new PhysicsDebugRenderer();
+  readonly nameplates: NameplateSystem;
 
   private sunLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -99,6 +102,7 @@ export class GameEngine {
   private showcaseGroup = new THREE.Group();
   private showcaseRig: VehicleRig | null = null;
   private podiumGroup = new THREE.Group();
+  private editorOverlayGroup = new THREE.Group();
 
   private vehicleRigs = new Map<string, VehicleRig>();
   private trapRigs = new Map<string, TrapVisualRig>();
@@ -255,7 +259,9 @@ export class GameEngine {
     this.scene.add(this.particles.group);
     this.scene.add(this.showcaseGroup);
     this.scene.add(this.podiumGroup);
+    this.scene.add(this.editorOverlayGroup);
     this.scene.add(this.debugRenderer.group);
+    this.nameplates = new NameplateSystem(this.scene);
 
     this.applyQuality('high');
     this.setupMouseEvents(canvas);
@@ -437,6 +443,67 @@ export class GameEngine {
     this.currentTrack = track;
     this.skyEnv.applyTheme(track.theme, this.scene, this.quality === 'low');
     this.trackRenderer.buildTrack(track);
+  }
+
+  enterEditorScene(
+    track: TrackDefinition,
+    overlay?: {
+      showGrid: boolean;
+      highlight?: { x: number; y: number; z: number } | null;
+      handles?: { start: { x: number; y: number; z: number }; end: { x: number; y: number; z: number } } | null;
+      snapPoint?: { x: number; y: number; z: number } | null;
+    }
+  ): void {
+    this.mode = 'building';
+    this.input.gameplayActive = false;
+    this.input.buildingActive = true;
+    this.showcaseGroup.clear();
+    this.podiumGroup.clear();
+    this.clearRaceEntities();
+    this.setTrack(track);
+
+    this.editorOverlayGroup.clear();
+    if (overlay?.showGrid) {
+      const grid = new THREE.GridHelper(360, 45, '#38bdf8', '#1e293b');
+      grid.position.y = 13.85;
+      this.editorOverlayGroup.add(grid);
+    }
+    if (overlay?.highlight) {
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(6.5, 0.28, 10, 28),
+        new THREE.MeshBasicMaterial({ color: '#facc15' })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(overlay.highlight.x, overlay.highlight.y + 0.35, overlay.highlight.z);
+      this.editorOverlayGroup.add(ring);
+    }
+    if (overlay?.handles) {
+      for (const [pt, col] of [
+        [overlay.handles.start, '#22c55e'],
+        [overlay.handles.end, '#38bdf8'],
+      ] as const) {
+        const orb = new THREE.Mesh(
+          new THREE.SphereGeometry(1.15, 16, 12),
+          new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.45 })
+        );
+        orb.position.set(pt.x, pt.y + 0.9, pt.z);
+        this.editorOverlayGroup.add(orb);
+      }
+    }
+    if (overlay?.snapPoint) {
+      const beacon = new THREE.Mesh(
+        new THREE.ConeGeometry(1.0, 2.2, 12),
+        new THREE.MeshBasicMaterial({ color: '#4ade80', wireframe: true })
+      );
+      beacon.rotation.x = Math.PI;
+      beacon.position.set(overlay.snapPoint.x, overlay.snapPoint.y + 2.2, overlay.snapPoint.z);
+      this.editorOverlayGroup.add(beacon);
+    }
+    this.camCtrl.mode = 'building';
+  }
+
+  clearEditorOverlay(): void {
+    this.editorOverlayGroup.clear();
   }
 
   enterLobbyScene(room: RoomFullState): void {
@@ -820,6 +887,9 @@ export class GameEngine {
     }
     const ctx = createInitialVehicleContext('local', 0, this.currentTrack, this.localCustomization, {
       maxRespawns: 99,
+      turboDurationSec: this.practiceSettings.turboDurationSec,
+      turboRemainingSec: this.practiceSettings.turboDurationSec,
+      turboBonusKmh: this.practiceSettings.turboSpeedBonusKmh,
     });
     this.localPredCtx = ctx;
     this.practiceCountdown = 0;
@@ -891,6 +961,9 @@ export class GameEngine {
         maxRespawns: room.settings.respawnsPerRound,
         spawnProtectionSec: room.settings.spawnProtectionSec,
         playerName: p.name,
+        turboDurationSec: room.settings.turboDurationSec,
+        turboRemainingSec: room.settings.turboDurationSec,
+        turboBonusKmh: room.settings.turboSpeedBonusKmh,
       });
       rig.root.position.set(ctx.state.position.x, ctx.state.position.y, ctx.state.position.z);
       rig.root.rotation.y = ctx.state.yaw;
@@ -958,7 +1031,12 @@ export class GameEngine {
     this.lastRemoteRespawnCount = 0;
     this.camCtrl.skipFallCinematic();
 
-    const ctx = createInitialVehicleContext('local', 0, track, custom, { maxRespawns: 99 });
+    const ctx = createInitialVehicleContext('local', 0, track, custom, {
+      maxRespawns: 99,
+      turboDurationSec: this.practiceSettings.turboDurationSec,
+      turboRemainingSec: this.practiceSettings.turboDurationSec,
+      turboBonusKmh: this.practiceSettings.turboSpeedBonusKmh,
+    });
     this.localPredCtx = ctx;
     this.sync.capturePreStep(ctx.state);
     this.sync.capturePostStep(ctx.state);
@@ -1008,7 +1086,10 @@ export class GameEngine {
         nitroStrength: s?.nitroStrength ?? 1.0,
         nitroEnabled: s?.nitroEnabled ?? true,
         maxSpeedKmh: s?.maxSpeedKmh ?? 80,
-        maxBoostedSpeedKmh: s?.maxBoostedSpeedKmh ?? 120,
+        turboSpeedBonusKmh: s?.turboSpeedBonusKmh ?? 20,
+        turboDurationSec: s?.turboDurationSec ?? 3,
+        turboRechargeEnabled: s?.turboRechargeEnabled ?? false,
+        maxBoostedSpeedKmh: s?.maxBoostedSpeedKmh ?? 100,
         jumpForce: s?.jumpForce ?? 9.2,
         jumpCooldownSec: s?.jumpCooldownSec ?? 0.85,
         respawnPenaltySec: s?.respawnPenaltySec ?? 1.4,
@@ -1183,6 +1264,24 @@ export class GameEngine {
         this.showcaseRig.root.rotation.y = this.totalTimeSec * 0.25;
         this.showcaseRig.bodyGroup.position.y = Math.sin(this.totalTimeSec * 4.5) * 0.015;
         if (this.showcaseRig.propeller) this.showcaseRig.propeller.rotation.y += dt * 8;
+        this.showcaseRig.flagInstance = attachOrUpdateVehicleFlag(
+          this.showcaseRig.flagAnchor,
+          this.showcaseRig.flagInstance,
+          this.localCustomization.modelId,
+          this.localCustomization.flag,
+          true
+        );
+        this.showcaseRig.flagInstance?.update({
+          dt,
+          timeSec: this.totalTimeSec,
+          speed: 8,
+          yawDelta: 0.25 * dt,
+          isBoosting: false,
+          isGrounded: true,
+          isBraking: false,
+          distanceToCam: 6,
+          windStrength: 1.4,
+        });
       }
       this.camCtrl.update(this.camera, dt, this.totalTimeSec);
       return;
@@ -1281,7 +1380,10 @@ export class GameEngine {
           nitroStrength: s?.nitroStrength ?? 1.0,
           nitroEnabled: s?.nitroEnabled ?? true,
           maxSpeedKmh: s?.maxSpeedKmh ?? 80,
-          maxBoostedSpeedKmh: s?.maxBoostedSpeedKmh ?? 120,
+          turboSpeedBonusKmh: s?.turboSpeedBonusKmh ?? 20,
+          turboDurationSec: s?.turboDurationSec ?? 3,
+          turboRechargeEnabled: s?.turboRechargeEnabled ?? false,
+          maxBoostedSpeedKmh: s?.maxBoostedSpeedKmh ?? 100,
           jumpForce: s?.jumpForce ?? 9.2,
           jumpCooldownSec: s?.jumpCooldownSec ?? 0.85,
           respawnPenaltySec: s?.respawnPenaltySec ?? 1.4,
@@ -1430,6 +1532,43 @@ export class GameEngine {
     this.audio.updateListener(this.camera.position, this.scratchCamFwd, this.scratchCamUp);
     this.audio.updateRemoteEngines(this.remoteEnginesScratch, this.camera.position);
 
+    // Update 3D player nameplates above racing/countdown vehicles
+    if (this.mode === 'racing' || this.mode === 'countdown' || this.mode === 'practice_race') {
+      const plates: NameplateRenderTarget[] = [];
+      if (renderLocalState) {
+        const me = this.roomState?.players.find((p) => p.id === this.net.playerId);
+        plates.push({
+          playerId: isPractice ? 'local' : this.net.playerId ?? 'local',
+          name: me?.name ?? 'You',
+          color: me?.avatarColor ?? this.localCustomization.primaryColor,
+          position: renderLocalState.position,
+          isLocal: true,
+          isHost: me?.isHost,
+          racePosition: renderLocalState.racePosition,
+          eliminated: renderLocalState.eliminated,
+          finished: renderLocalState.finished,
+        });
+      }
+      for (const [pid, st] of sampledRemotes.entries()) {
+        const player = this.roomState?.players.find((p) => p.id === pid);
+        if (!player) continue;
+        plates.push({
+          playerId: pid,
+          name: player.name,
+          color: player.avatarColor || player.customization.primaryColor,
+          position: st.position,
+          isLocal: false,
+          isHost: player.isHost,
+          racePosition: st.racePosition,
+          eliminated: st.eliminated,
+          finished: st.finished,
+        });
+      }
+      this.nameplates.update(plates, this.camera);
+    } else {
+      this.nameplates.clear();
+    }
+
     const activeMaxSpeedKmh = isPractice
       ? this.practiceSettings.maxSpeedKmh
       : this.roomState?.settings.maxSpeedKmh ?? 80;
@@ -1534,6 +1673,7 @@ export class GameEngine {
       vehicles: [this.localPredCtx],
       track: this.currentTrack,
       dt: FIXED_DT,
+      turboRechargeEnabled: this.practiceSettings.turboRechargeEnabled,
       jammedTrapIdsOut: jammed,
       activeTrapPositions: this.practiceTraps.map((t) => ({ id: t.id, position: t.position })),
     });
@@ -1567,6 +1707,9 @@ export class GameEngine {
       nitroStrength: this.practiceSettings.nitroStrength,
       nitroEnabled: this.practiceSettings.nitroEnabled,
       maxSpeedKmh: this.practiceSettings.maxSpeedKmh,
+      turboSpeedBonusKmh: this.practiceSettings.turboSpeedBonusKmh,
+      turboDurationSec: this.practiceSettings.turboDurationSec,
+      turboRechargeEnabled: this.practiceSettings.turboRechargeEnabled,
       maxBoostedSpeedKmh: this.practiceSettings.maxBoostedSpeedKmh,
       jumpForce: this.practiceSettings.jumpForce,
       jumpCooldownSec: this.practiceSettings.jumpCooldownSec,
@@ -1695,6 +1838,32 @@ export class GameEngine {
     }
     if (st.isBoosting && Math.random() < 0.78) {
       this.particles.emit(st.position, custom.nitroColor, 1, 2.6, 0.42, 0.34, 0, true);
+    }
+
+    const isLocalRig = st.playerId === 'local' || st.playerId === this.net.playerId;
+    rig.flagInstance = attachOrUpdateVehicleFlag(
+      rig.flagAnchor,
+      rig.flagInstance,
+      custom.modelId,
+      custom.flag,
+      isLocalRig
+    );
+    if (rig.flagInstance) {
+      const distCam = Math.hypot(
+        st.position.x - this.camera.position.x,
+        st.position.y - this.camera.position.y,
+        st.position.z - this.camera.position.z
+      );
+      rig.flagInstance.update({
+        dt,
+        timeSec: this.totalTimeSec,
+        speed: st.speed,
+        yawDelta: (st.angularVelocity?.y ?? 0) * dt,
+        isBoosting: st.isBoosting,
+        isGrounded: st.isGrounded,
+        isBraking: st.isBraking,
+        distanceToCam: distCam,
+      });
     }
   }
 

@@ -136,6 +136,9 @@ export class ClientSyncController {
       nitroStrength: number;
       nitroEnabled?: boolean;
       maxSpeedKmh?: number;
+      turboSpeedBonusKmh?: number;
+      turboDurationSec?: number;
+      turboRechargeEnabled?: boolean;
       maxBoostedSpeedKmh?: number;
       jumpForce: number;
       jumpCooldownSec: number;
@@ -213,6 +216,9 @@ export class ClientSyncController {
       nitroStrength: number;
       nitroEnabled?: boolean;
       maxSpeedKmh?: number;
+      turboSpeedBonusKmh?: number;
+      turboDurationSec?: number;
+      turboRechargeEnabled?: boolean;
       maxBoostedSpeedKmh?: number;
       jumpForce: number;
       jumpCooldownSec: number;
@@ -293,6 +299,9 @@ export class ClientSyncController {
         nitroStrength: simOptions.nitroStrength,
         nitroEnabled: simOptions.nitroEnabled,
         maxSpeedKmh: simOptions.maxSpeedKmh,
+        turboSpeedBonusKmh: simOptions.turboSpeedBonusKmh,
+        turboDurationSec: simOptions.turboDurationSec,
+        turboRechargeEnabled: simOptions.turboRechargeEnabled,
         maxBoostedSpeedKmh: simOptions.maxBoostedSpeedKmh,
         jumpForce: simOptions.jumpForce,
         jumpCooldownSec: simOptions.jumpCooldownSec,
@@ -345,6 +354,9 @@ export class ClientSyncController {
       ls.angularVelocity.z = r.angularVelocity.z;
       ls.yaw = r.yaw;
       ls.nitro = r.nitro;
+      ls.turboRemainingSec = r.turboRemainingSec;
+      ls.turboMaxSec = r.turboMaxSec;
+      ls.turboBonusKmh = r.turboBonusKmh;
 
       if (this.prevLocalState) {
         this.prevLocalState.position.x += dxShift;
@@ -481,6 +493,9 @@ export class ClientSyncController {
       dst.wheelCompression[i] = src.wheelCompression?.[i] ?? 0.3;
     }
     dst.nitro = src.nitro;
+    dst.turboRemainingSec = src.turboRemainingSec ?? 0;
+    dst.turboMaxSec = src.turboMaxSec ?? 0;
+    dst.turboBonusKmh = src.turboBonusKmh ?? 0;
     dst.isDrifting = src.isDrifting;
     dst.isBoosting = src.isBoosting;
     dst.isGrounded = src.isGrounded;

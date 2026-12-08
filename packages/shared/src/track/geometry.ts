@@ -1,4 +1,9 @@
 import { Vec3 } from '../types/game.js';
+import {
+  isPointInTrackHole,
+  queryJunctionSurface,
+  queryTiltBridgeSurface,
+} from './junctions.js';
 import { compileTrackRibbons } from './spline.js';
 import { SurfaceHit, TrackDefinition, TrackSample, TrackSegment } from './types.js';
 
@@ -197,97 +202,104 @@ export function queryTrackSurface(
   y: number,
   z: number,
   maxStepUp = 2.4,
-  marginPad = 0.25
+  marginPad = 0.25,
+  raceElapsedMs = 0
 ): SurfaceHit | null {
-  if (track.samples && track.samples.length >= 2) {
-    return applyExtraTrackFeatures(
-      track,
-      querySplineSurface(
-        track.samples,
-        track.segments,
-        x,
-        y,
-        z,
-        maxStepUp,
-        marginPad
-      ),
-      x,
-      z
-    );
-  }
+  let bestHit: SurfaceHit | null = null;
+  let bestDyScore = Infinity;
 
-  let best: SurfaceHit | null = null;
-  let bestScore = Infinity;
-
-  for (const seg of track.segments) {
-    const dx = seg.end.x - seg.start.x;
-    const dz = seg.end.z - seg.start.z;
-    const lenXZ = Math.hypot(dx, dz);
-    if (lenXZ < 0.01) continue;
-
-    const fx = dx / lenXZ;
-    const fz = dz / lenXZ;
-    const rx = fz;
-    const rz = -fx;
-
-    const relX = x - seg.start.x;
-    const relZ = z - seg.start.z;
-
-    const along = relX * fx + relZ * fz;
-    const lateral = relX * rx + relZ * rz;
-
-    const longPad = 0.85;
-    if (along < -longPad || along > lenXZ + longPad) continue;
-
-    const halfW = seg.width * 0.5 + marginPad;
-    if (Math.abs(lateral) > halfW) continue;
-
-    const t = clamp(along / lenXZ, 0, 1);
-    const bank = seg.bankAngle ?? 0;
-    const baseSurfY = lerp(seg.start.y, seg.end.y, t) + Math.sin(bank) * lateral;
-
-    if (baseSurfY > y + maxStepUp) continue;
-
-    const dy = y - baseSurfY;
-    const verticalPenalty = dy >= -0.35 ? Math.abs(dy) : Math.abs(dy) * 3.0;
-    const edgeDist = Math.abs(lateral) / halfW;
-    const score = verticalPenalty + edgeDist * 0.15;
-
-    if (score < bestScore) {
-      bestScore = score;
-      const len3 = segmentLength3D(seg);
-      const slopeY = (seg.end.y - seg.start.y) / len3;
-      const horizScale = Math.sqrt(Math.max(0.01, 1 - slopeY * slopeY));
-      const fwd3: Vec3 = {
-        x: fx * horizScale,
-        y: slopeY,
-        z: fz * horizScale,
-      };
-      const right3: Vec3 = {
-        x: rx * Math.cos(bank),
-        y: Math.sin(bank),
-        z: rz * Math.cos(bank),
-      };
-      const nx = fwd3.y * right3.z - fwd3.z * right3.y;
-      const ny = fwd3.z * right3.x - fwd3.x * right3.z;
-      const nz = fwd3.x * right3.y - fwd3.y * right3.x;
-      const nLen = Math.hypot(nx, ny, nz) || 1;
-
-      best = {
-        segment: seg,
-        surfaceY: baseSurfY,
-        normal: { x: nx / nLen, y: ny / nLen, z: nz / nLen },
-        forward: fwd3,
-        right: right3,
-        localZ: along,
-        localX: lateral,
-        edgeMargin: seg.width * 0.5 - Math.abs(lateral),
-        progress: lerp(seg.progressStart, seg.progressEnd, t),
-      };
+  const consider = (cand: SurfaceHit | null) => {
+    if (!cand) return;
+    if (isPointInTrackHole(track, x, cand.surfaceY, z)) return;
+    const dy = y - cand.surfaceY;
+    const score = dy >= -0.35 ? Math.abs(dy) : Math.abs(dy) * 3.0;
+    if (score < bestDyScore) {
+      bestDyScore = score;
+      bestHit = cand;
     }
+  };
+
+  if (track.samples && track.samples.length >= 2) {
+    consider(
+      querySplineSurface(track.samples, track.segments, x, y, z, maxStepUp, marginPad)
+    );
+  } else {
+    let best: SurfaceHit | null = null;
+    let bestScore = Infinity;
+    for (const seg of track.segments) {
+      const dx = seg.end.x - seg.start.x;
+      const dz = seg.end.z - seg.start.z;
+      const lenXZ = Math.hypot(dx, dz);
+      if (lenXZ < 0.01) continue;
+
+      const fx = dx / lenXZ;
+      const fz = dz / lenXZ;
+      const rx = fz;
+      const rz = -fx;
+
+      const relX = x - seg.start.x;
+      const relZ = z - seg.start.z;
+
+      const along = relX * fx + relZ * fz;
+      const lateral = relX * rx + relZ * rz;
+
+      const longPad = 0.85;
+      if (along < -longPad || along > lenXZ + longPad) continue;
+
+      const halfW = seg.width * 0.5 + marginPad;
+      if (Math.abs(lateral) > halfW) continue;
+
+      const t = clamp(along / lenXZ, 0, 1);
+      const bank = seg.bankAngle ?? 0;
+      const baseSurfY = lerp(seg.start.y, seg.end.y, t) + Math.sin(bank) * lateral;
+
+      if (baseSurfY > y + maxStepUp) continue;
+
+      const dy = y - baseSurfY;
+      const verticalPenalty = dy >= -0.35 ? Math.abs(dy) : Math.abs(dy) * 3.0;
+      const edgeDist = Math.abs(lateral) / halfW;
+      const score = verticalPenalty + edgeDist * 0.15;
+
+      if (score < bestScore) {
+        bestScore = score;
+        const len3 = segmentLength3D(seg);
+        const slopeY = (seg.end.y - seg.start.y) / len3;
+        const horizScale = Math.sqrt(Math.max(0.01, 1 - slopeY * slopeY));
+        const fwd3: Vec3 = {
+          x: fx * horizScale,
+          y: slopeY,
+          z: fz * horizScale,
+        };
+        const right3: Vec3 = {
+          x: rx * Math.cos(bank),
+          y: Math.sin(bank),
+          z: rz * Math.cos(bank),
+        };
+        const nx = fwd3.y * right3.z - fwd3.z * right3.y;
+        const ny = fwd3.z * right3.x - fwd3.x * right3.z;
+        const nz = fwd3.x * right3.y - fwd3.y * right3.x;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+
+        best = {
+          segment: seg,
+          surfaceY: baseSurfY,
+          normal: { x: nx / nLen, y: ny / nLen, z: nz / nLen },
+          forward: fwd3,
+          right: right3,
+          localZ: along,
+          localX: lateral,
+          edgeMargin: seg.width * 0.5 - Math.abs(lateral),
+          progress: lerp(seg.progressStart, seg.progressEnd, t),
+        };
+      }
+    }
+    consider(best);
   }
 
-  return applyExtraTrackFeatures(track, best, x, z);
+  consider(queryJunctionSurface(track, x, y, z, maxStepUp));
+  consider(queryTiltBridgeSurface(track, x, y, z, raceElapsedMs, maxStepUp));
+
+  return applyExtraTrackFeatures(track, bestHit, x, z);
 }
 
 /**

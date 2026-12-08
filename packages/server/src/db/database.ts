@@ -1,12 +1,38 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  CustomMapProject,
   DailyChallenge,
   PlayerProfile,
   TrackDefinition,
+  VehicleCustomization,
   createDefaultCustomization,
 } from '@rouzrun/shared';
+
+export interface VerifiedAccount {
+  accountId: string;
+  googleSub: string;
+  email: string;
+  displayName: string;
+  avatarUrl: string;
+  locale: 'en' | 'fa';
+  coins: number;
+  xp: number;
+  level: number;
+  racesPlayed: number;
+  racesWon: number;
+  trapsLanded: number;
+  stuntsPerformed: number;
+  activeTitle: string;
+  unlockedTitles: string[];
+  achievements: string[];
+  dailyChallenges: DailyChallenge[];
+  customization: VehicleCustomization;
+  createdAt: number;
+  updatedAt: number;
+}
 
 function defaultChallenges(): DailyChallenge[] {
   return [
@@ -97,6 +123,94 @@ export class GameDatabase {
         finished_at INTEGER NOT NULL
       );
     `);
+
+    this.ensureColumn('custom_maps', 'owner_id', "TEXT NOT NULL DEFAULT 'editor'");
+    this.ensureColumn('custom_maps', 'version', 'INTEGER NOT NULL DEFAULT 1');
+    this.ensureColumn('custom_maps', 'updated_at', 'INTEGER NOT NULL DEFAULT 0');
+    this.ensureColumn('custom_maps', 'project_json', 'TEXT');
+    this.applyMigrations();
+  }
+
+  private applyMigrations(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS schema_migrations (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        applied_at INTEGER NOT NULL
+      );
+    `);
+    const applied = new Set(
+      (this.db.prepare('SELECT id FROM schema_migrations').all() as Array<{ id: number }>).map((r) =>
+        Number(r.id)
+      )
+    );
+
+    const runMigration = (id: number, name: string, sql: string) => {
+      if (applied.has(id)) return;
+      this.db.exec(sql);
+      this.db
+        .prepare('INSERT INTO schema_migrations (id, name, applied_at) VALUES (?, ?, ?)')
+        .run(id, name, Date.now());
+    };
+
+    runMigration(
+      1,
+      'create_verified_accounts_and_sessions',
+      `
+      CREATE TABLE IF NOT EXISTS accounts (
+        account_id TEXT PRIMARY KEY,
+        google_sub TEXT UNIQUE NOT NULL,
+        email TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        avatar_url TEXT NOT NULL DEFAULT '',
+        locale TEXT NOT NULL DEFAULT 'en',
+        coins INTEGER NOT NULL DEFAULT 100,
+        xp INTEGER NOT NULL DEFAULT 0,
+        level INTEGER NOT NULL DEFAULT 1,
+        races_played INTEGER NOT NULL DEFAULT 0,
+        races_won INTEGER NOT NULL DEFAULT 0,
+        traps_landed INTEGER NOT NULL DEFAULT 0,
+        stunts_performed INTEGER NOT NULL DEFAULT 0,
+        active_title TEXT NOT NULL DEFAULT 'Rookie Racer',
+        unlocked_titles_json TEXT NOT NULL,
+        achievements_json TEXT NOT NULL,
+        challenges_json TEXT NOT NULL,
+        customization_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS auth_sessions (
+        session_id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS account_presets (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        settings_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS map_best_times (
+        account_id TEXT NOT NULL,
+        map_id TEXT NOT NULL,
+        best_time_ms INTEGER NOT NULL,
+        achieved_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, map_id)
+      );
+      `
+    );
+  }
+
+  private ensureColumn(table: string, col: string, definition: string): void {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === col)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${definition};`);
+    }
   }
 
   getOrCreateProfile(playerId: string, name?: string): PlayerProfile {
@@ -246,16 +360,29 @@ export class GameDatabase {
     trapsLanded: number;
     xp: number;
   }> {
+    return this.getVerifiedLeaderboard(limit);
+  }
+
+  getVerifiedLeaderboard(limit = 25): Array<{
+    playerId: string;
+    name: string;
+    level: number;
+    racesPlayed: number;
+    racesWon: number;
+    trapsLanded: number;
+    xp: number;
+  }> {
+    // Only authenticated Google accounts appear on the global persistent leaderboard (Guests are never stored/listed)
     const rows = this.db
       .prepare(
-        `SELECT player_id, name, level, races_played, races_won, traps_landed, xp
-         FROM players ORDER BY xp DESC LIMIT ?`
+        `SELECT account_id, display_name, level, races_played, races_won, traps_landed, xp
+         FROM accounts ORDER BY xp DESC LIMIT ?`
       )
       .all(limit) as Array<Record<string, unknown>>;
 
     return rows.map((r) => ({
-      playerId: String(r.player_id),
-      name: String(r.name),
+      playerId: String(r.account_id),
+      name: String(r.display_name),
       level: Number(r.level),
       racesPlayed: Number(r.races_played),
       racesWon: Number(r.races_won),
@@ -264,29 +391,312 @@ export class GameDatabase {
     }));
   }
 
-  saveCustomMap(track: TrackDefinition, author: string): void {
-    this.db
-      .prepare(
-        `INSERT INTO custom_maps (id, name, author, theme, definition_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET
-           name = excluded.name,
-           theme = excluded.theme,
-           definition_json = excluded.definition_json`
-      )
-      .run(track.id, track.name, author, track.theme, JSON.stringify(track), Date.now());
+  private mapAccountRow(r: Record<string, unknown>): VerifiedAccount {
+    return {
+      accountId: String(r.account_id),
+      googleSub: String(r.google_sub),
+      email: String(r.email),
+      displayName: String(r.display_name),
+      avatarUrl: String(r.avatar_url ?? ''),
+      locale: r.locale === 'fa' ? 'fa' : 'en',
+      coins: Number(r.coins),
+      xp: Number(r.xp),
+      level: Number(r.level),
+      racesPlayed: Number(r.races_played),
+      racesWon: Number(r.races_won),
+      trapsLanded: Number(r.traps_landed),
+      stuntsPerformed: Number(r.stunts_performed),
+      activeTitle: String(r.active_title),
+      unlockedTitles: JSON.parse(String(r.unlocked_titles_json)),
+      achievements: JSON.parse(String(r.achievements_json)),
+      dailyChallenges: JSON.parse(String(r.challenges_json)),
+      customization: JSON.parse(String(r.customization_json)),
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    };
   }
 
-  listCustomMaps(): Array<{ id: string; name: string; author: string; theme: string; definition: TrackDefinition }> {
+  upsertGoogleAccount(identity: {
+    sub: string;
+    email: string;
+    name: string;
+    picture?: string;
+  }): VerifiedAccount {
+    const existing = this.db
+      .prepare('SELECT * FROM accounts WHERE google_sub = ?')
+      .get(identity.sub) as Record<string, unknown> | undefined;
+    const now = Date.now();
+
+    if (existing) {
+      this.db
+        .prepare('UPDATE accounts SET email = ?, avatar_url = ?, updated_at = ? WHERE account_id = ?')
+        .run(identity.email, identity.picture ?? String(existing.avatar_url ?? ''), now, String(existing.account_id));
+      return this.getAccountById(String(existing.account_id))!;
+    }
+
+    const accountId = `acc_${crypto.randomUUID().slice(0, 12)}`;
+    const unlockedTitles = ['Rookie Racer'];
+    const achievements: string[] = [];
+    const dailyChallenges = defaultChallenges();
+    const customization = createDefaultCustomization(0);
+
+    this.db
+      .prepare(
+        `INSERT INTO accounts (
+          account_id, google_sub, email, display_name, avatar_url, locale,
+          coins, xp, level, races_played, races_won, traps_landed, stunts_performed,
+          active_title, unlocked_titles_json, achievements_json, challenges_json, customization_json,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'en', 100, 0, 1, 0, 0, 0, 0, 'Rookie Racer', ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        accountId,
+        identity.sub,
+        identity.email,
+        identity.name.slice(0, 18) || 'Racer',
+        identity.picture ?? '',
+        JSON.stringify(unlockedTitles),
+        JSON.stringify(achievements),
+        JSON.stringify(dailyChallenges),
+        JSON.stringify(customization),
+        now,
+        now
+      );
+
+    return this.getAccountById(accountId)!;
+  }
+
+  getAccountById(accountId: string): VerifiedAccount | null {
+    const row = this.db
+      .prepare('SELECT * FROM accounts WHERE account_id = ?')
+      .get(accountId) as Record<string, unknown> | undefined;
+    return row ? this.mapAccountRow(row) : null;
+  }
+
+  updateAccountProfile(
+    accountId: string,
+    patch: { displayName?: string; locale?: 'en' | 'fa'; activeTitle?: string; customization?: VehicleCustomization }
+  ): VerifiedAccount | null {
+    const existing = this.getAccountById(accountId);
+    if (!existing) return null;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE accounts SET display_name = ?, locale = ?, active_title = ?, customization_json = ?, updated_at = ?
+         WHERE account_id = ?`
+      )
+      .run(
+        patch.displayName ? patch.displayName.slice(0, 18) : existing.displayName,
+        patch.locale === 'fa' ? 'fa' : patch.locale === 'en' ? 'en' : existing.locale,
+        patch.activeTitle ?? existing.activeTitle,
+        JSON.stringify(patch.customization ?? existing.customization),
+        now,
+        accountId
+      );
+    return this.getAccountById(accountId);
+  }
+
+  createAuthSession(accountId: string, ttlMs = 14 * 24 * 60 * 60 * 1000): string {
+    const sessionId = crypto.randomUUID();
+    const now = Date.now();
+    this.db
+      .prepare('INSERT INTO auth_sessions (session_id, account_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+      .run(sessionId, accountId, now + ttlMs, now);
+    return sessionId;
+  }
+
+  getSessionAccount(sessionId: string): VerifiedAccount | null {
+    const row = this.db
+      .prepare('SELECT account_id, expires_at FROM auth_sessions WHERE session_id = ?')
+      .get(sessionId) as { account_id?: string; expires_at?: number } | undefined;
+    if (!row || !row.account_id) return null;
+    if (Number(row.expires_at ?? 0) < Date.now()) {
+      this.deleteAuthSession(sessionId);
+      return null;
+    }
+    return this.getAccountById(String(row.account_id));
+  }
+
+  deleteAuthSession(sessionId: string): void {
+    this.db.prepare('DELETE FROM auth_sessions WHERE session_id = ?').run(sessionId);
+  }
+
+  deleteAccountCascade(accountId: string): boolean {
+    this.db.prepare('DELETE FROM auth_sessions WHERE account_id = ?').run(accountId);
+    this.db.prepare('DELETE FROM account_presets WHERE account_id = ?').run(accountId);
+    this.db.prepare('DELETE FROM map_best_times WHERE account_id = ?').run(accountId);
+    const res = this.db.prepare('DELETE FROM accounts WHERE account_id = ?').run(accountId);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  awardAccountMatchProgress(params: {
+    accountId: string;
+    won: boolean;
+    trapsLanded: number;
+    stunts: number;
+  }): void {
+    const acc = this.getAccountById(params.accountId);
+    if (!acc) return;
+    let earnedCoins = params.won ? 120 : 50;
+    let earnedXp = params.won ? 160 : 75;
+    for (const ch of acc.dailyChallenges) {
+      if (ch.completed) continue;
+      if (ch.id === 'dc_races') ch.progress = Math.min(ch.target, ch.progress + 1);
+      if (ch.id === 'dc_traps') ch.progress = Math.min(ch.target, ch.progress + params.trapsLanded);
+      if (ch.id === 'dc_stunts') ch.progress = Math.min(ch.target, ch.progress + params.stunts);
+      if (ch.progress >= ch.target) {
+        ch.completed = true;
+        earnedCoins += ch.rewardCoins;
+        earnedXp += ch.rewardXp;
+      }
+    }
+    const nextXp = acc.xp + earnedXp;
+    const nextLevel = Math.max(1, 1 + Math.floor(nextXp / 250));
+    const unlocked = [...acc.unlockedTitles];
+    if (acc.racesWon + (params.won ? 1 : 0) >= 1 && !unlocked.includes('Island Champion')) {
+      unlocked.push('Island Champion');
+    }
+    if (acc.trapsLanded + params.trapsLanded >= 5 && !unlocked.includes('Trap Trickster')) {
+      unlocked.push('Trap Trickster');
+    }
+    const ach = [...acc.achievements];
+    if (!ach.includes('first_race')) ach.push('first_race');
+    if (params.won && !ach.includes('first_win')) ach.push('first_win');
+
+    this.db
+      .prepare(
+        `UPDATE accounts SET
+           coins = ?, xp = ?, level = ?, races_played = ?, races_won = ?,
+           traps_landed = ?, stunts_performed = ?, unlocked_titles_json = ?,
+           achievements_json = ?, challenges_json = ?, updated_at = ?
+         WHERE account_id = ?`
+      )
+      .run(
+        acc.coins + earnedCoins,
+        nextXp,
+        nextLevel,
+        acc.racesPlayed + 1,
+        acc.racesWon + (params.won ? 1 : 0),
+        acc.trapsLanded + params.trapsLanded,
+        acc.stuntsPerformed + params.stunts,
+        JSON.stringify(unlocked),
+        JSON.stringify(ach),
+        JSON.stringify(acc.dailyChallenges),
+        Date.now(),
+        params.accountId
+      );
+  }
+
+  saveCustomMap(
+    track: TrackDefinition,
+    author: string,
+    ownerId = 'editor',
+    project?: CustomMapProject
+  ): { id: string; version: number } {
+    const now = Date.now();
+    const existing = this.db
+      .prepare('SELECT version FROM custom_maps WHERE id = ?')
+      .get(track.id) as { version?: number } | undefined;
+    const nextVer = existing ? Number(existing.version ?? 1) + 1 : 1;
+
+    this.db
+      .prepare(
+        `INSERT INTO custom_maps (id, name, author, theme, definition_json, created_at, owner_id, version, updated_at, project_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           author = excluded.author,
+           theme = excluded.theme,
+           definition_json = excluded.definition_json,
+           version = custom_maps.version + 1,
+           updated_at = excluded.updated_at,
+           project_json = COALESCE(excluded.project_json, custom_maps.project_json)`
+      )
+      .run(
+        track.id,
+        track.name,
+        author,
+        track.theme,
+        JSON.stringify(track),
+        now,
+        ownerId,
+        nextVer,
+        now,
+        project ? JSON.stringify(project) : null
+      );
+    return { id: track.id, version: nextVer };
+  }
+
+  countCustomMapsByOwner(ownerId: string): number {
+    const row = this.db
+      .prepare('SELECT COUNT(*) AS cnt FROM custom_maps WHERE owner_id = ?')
+      .get(ownerId) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  getCustomMap(
+    id: string
+  ): {
+    id: string;
+    name: string;
+    author: string;
+    ownerId: string;
+    theme: string;
+    version: number;
+    updatedAt: number;
+    definition: TrackDefinition;
+    project?: CustomMapProject;
+  } | null {
+    const r = this.db
+      .prepare(
+        'SELECT id, name, author, owner_id, theme, version, updated_at, created_at, definition_json, project_json FROM custom_maps WHERE id = ?'
+      )
+      .get(id) as Record<string, unknown> | undefined;
+    if (!r) return null;
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      author: String(r.author),
+      ownerId: String(r.owner_id ?? 'editor'),
+      theme: String(r.theme),
+      version: Number(r.version ?? 1),
+      updatedAt: Number(r.updated_at || r.created_at || Date.now()),
+      definition: JSON.parse(String(r.definition_json)),
+      project: r.project_json ? JSON.parse(String(r.project_json)) : undefined,
+    };
+  }
+
+  deleteCustomMap(id: string): boolean {
+    const res = this.db.prepare('DELETE FROM custom_maps WHERE id = ?').run(id);
+    return Number(res.changes ?? 0) > 0;
+  }
+
+  listCustomMaps(): Array<{
+    id: string;
+    name: string;
+    author: string;
+    ownerId: string;
+    theme: string;
+    version: number;
+    updatedAt: number;
+    definition: TrackDefinition;
+    project?: CustomMapProject;
+  }> {
     const rows = this.db
-      .prepare('SELECT id, name, author, theme, definition_json FROM custom_maps ORDER BY created_at DESC LIMIT 50')
+      .prepare(
+        'SELECT id, name, author, owner_id, theme, version, updated_at, created_at, definition_json, project_json FROM custom_maps ORDER BY COALESCE(NULLIF(updated_at, 0), created_at) DESC LIMIT 80'
+      )
       .all() as Array<Record<string, unknown>>;
     return rows.map((r) => ({
       id: String(r.id),
       name: String(r.name),
       author: String(r.author),
+      ownerId: String(r.owner_id ?? 'editor'),
       theme: String(r.theme),
+      version: Number(r.version ?? 1),
+      updatedAt: Number(r.updated_at || r.created_at || Date.now()),
       definition: JSON.parse(String(r.definition_json)),
+      project: r.project_json ? JSON.parse(String(r.project_json)) : undefined,
     }));
   }
 

@@ -8,6 +8,7 @@ import {
   VehicleNetState,
 } from '@rouzrun/shared';
 import { SpectatorMode } from '../graphics/CameraController.js';
+import { t } from '../i18n/i18n.js';
 import { InputManager } from '../input/InputManager.js';
 
 export class HudUIController {
@@ -65,9 +66,9 @@ export class HudUIController {
         </div>
 
         <div class="hud-top-center">
-          <div class="hud-pill">ROUND ${params.round}/${params.totalRounds}</div>
+          <div class="hud-pill">${t('hud.round', { round: params.round, total: params.totalRounds })}</div>
           <div class="hud-pill" id="hud-timer" style="border-color:var(--accent-yellow);">⏱ 0s</div>
-          <div class="hud-pill" id="hud-maxspd" style="border-color:var(--accent-cyan);">⚡ MAX ${params.maxSpeedKmh} KM/H</div>
+          <div class="hud-pill" id="hud-maxspd" style="border-color:var(--accent-cyan);">${t('hud.maxSpeed', { kmh: params.maxSpeedKmh })}</div>
           <div class="trap-warning-pill" id="hud-warn" style="display:none;">⚠ TRAP AHEAD</div>
         </div>
 
@@ -119,17 +120,21 @@ export class HudUIController {
           <div style="height:5px;background:rgba(15,23,42,0.8);border-radius:999px;overflow:hidden;margin:4px 0;">
             <div id="hud-rpm" style="height:100%;width:12%;background:linear-gradient(90deg,#22c55e,#facc15,#ef4444);transition:width 0.05s linear;"></div>
           </div>
-          <div class="nitro-track"><div class="nitro-fill" id="hud-nitro" style="width:75%;"></div></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;font-size:10.5px;font-weight:800;margin-bottom:2px;">
+            <span id="hud-turbo-bonus" style="color:var(--accent-cyan);">TURBO +20 KM/H</span>
+            <span id="hud-turbo-time" style="color:var(--text-muted);">3.0s / 3.0s</span>
+          </div>
+          <div class="nitro-track"><div class="nitro-fill" id="hud-nitro" style="width:100%;"></div></div>
           <div style="font-size:10.5px;color:var(--text-muted);margin-top:4px;display:flex;justify-content:space-between;">
-            <span>Space:Jump • Ctrl:Drift • Shift:Nitro • Wheel:Zoom</span>
-            <span>R:Reset</span>
+            <span>${t('hud.controlsHint')}</span>
+            <span>${t('hud.reset')}</span>
           </div>
         </div>
 
         <div class="countdown-banner" id="hud-cd" style="display:none;"></div>
 
         <div class="cinematic-skip-pill interactive" id="hud-fall-skip" style="display:none;">
-          💫 WIPED OUT! <button class="btn btn-dark btn-xs" id="hud-fall-skip-btn" style="margin-left:8px;">Skip [Space]</button>
+          ${t('hud.wipedOut')} <button class="btn btn-dark btn-xs" id="hud-fall-skip-btn" style="margin-left:8px;">${t('hud.skip')}</button>
         </div>
 
         <div class="cartoon-panel spectator-bar interactive" id="hud-spec-bar" style="display:${params.isSpectator ? 'flex' : 'none'};">
@@ -248,7 +253,27 @@ export class HudUIController {
 
   pushDeathEvent(ev: DeathEventNotification): void {
     const icon = ev.eliminated ? '💀' : ev.cause === 'trap' ? '💥' : ev.cause === 'vehicle' ? '💢' : '🪂';
-    this.deathItems.unshift(`${icon} ${ev.message}`);
+    let msg = ev.message;
+    if (ev.eliminated) {
+      msg = t('death.eliminated', { name: ev.victimName });
+    } else if (ev.cause === 'trap' && ev.attackerName) {
+      msg = t('death.trap', {
+        name: ev.victimName,
+        attacker: ev.attackerName,
+        trap: ev.trapName ?? 'Trap',
+      });
+    } else if (ev.cause === 'vehicle' && ev.attackerName) {
+      msg = t('death.vehicle', { name: ev.victimName, attacker: ev.attackerName });
+    } else if (ev.cause === 'ice') {
+      msg = t('death.ice', { name: ev.victimName });
+    } else if (ev.cause === 'oil') {
+      msg = t('death.oil', { name: ev.victimName });
+    } else if (ev.cause === 'manual_reset') {
+      msg = t('death.manual_reset', { name: ev.victimName, rem: ev.remainingRespawns });
+    } else {
+      msg = t('death.fall', { name: ev.victimName, rem: ev.remainingRespawns });
+    }
+    this.deathItems.unshift(`${icon} ${msg}`);
     if (this.deathItems.length > 4) this.deathItems.pop();
     const el = this.root.querySelector('#hud-death-feed');
     if (el) {
@@ -339,7 +364,7 @@ export class HudUIController {
   }): void {
     const v = params.localVehicle;
     const maxSpdEl = this.root.querySelector('#hud-maxspd');
-    if (maxSpdEl) maxSpdEl.textContent = `⚡ MAX ${params.maxSpeedKmh} KM/H`;
+    if (maxSpdEl) maxSpdEl.textContent = t('hud.maxSpeed', { kmh: params.maxSpeedKmh });
 
     if (v) {
       const posEl = this.root.querySelector('#hud-pos');
@@ -353,9 +378,9 @@ export class HudUIController {
             ? '3rd'
             : `${v.racePosition}th`;
         posEl.textContent = v.eliminated
-          ? '💀 OUT'
+          ? t('hud.out')
           : v.finished
-          ? '🏁 FINISHED'
+          ? t('hud.finished')
           : `${ord} / ${params.totalPlayers}`;
       }
       const cpEl = this.root.querySelector('#hud-cp');
@@ -390,9 +415,36 @@ export class HudUIController {
       }
 
       const nitEl = this.root.querySelector('#hud-nitro') as HTMLElement | null;
+      const bonusEl = this.root.querySelector('#hud-turbo-bonus') as HTMLElement | null;
+      const timeEl = this.root.querySelector('#hud-turbo-time') as HTMLElement | null;
+      const turboMax = v.turboMaxSec ?? 0;
+      const turboRem = v.turboRemainingSec ?? 0;
+      const turboBonus = v.turboBonusKmh ?? 0;
+      const turboPct = turboMax > 0 ? Math.max(0, Math.min(100, (turboRem / turboMax) * 100)) : 0;
       if (nitEl) {
-        nitEl.style.width = `${Math.round(v.nitro)}%`;
+        nitEl.style.width = `${Math.round(turboPct)}%`;
         nitEl.classList.toggle('boosting', v.isBoosting);
+      }
+      if (bonusEl) {
+        bonusEl.textContent =
+          turboMax <= 0 || turboBonus <= 0
+            ? t('hud.turboDisabled')
+            : t('hud.turboBonus', { kmh: Math.round(turboBonus) });
+      }
+      if (timeEl) {
+        if (turboMax <= 0 || turboBonus <= 0) {
+          timeEl.textContent = t('hud.turboDisabled');
+          timeEl.style.color = '#94a3b8';
+        } else if (turboRem <= 0.05) {
+          timeEl.textContent = t('hud.turboEmpty', { max: turboMax.toFixed(1) });
+          timeEl.style.color = '#f87171';
+        } else {
+          timeEl.textContent = t('hud.turboRemaining', {
+            rem: turboRem.toFixed(1),
+            max: turboMax.toFixed(1),
+          });
+          timeEl.style.color = v.isBoosting ? '#facc15' : '#94a3b8';
+        }
       }
 
       const speedLines = this.root.querySelector('#hud-speed-lines') as HTMLElement | null;

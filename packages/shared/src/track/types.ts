@@ -183,6 +183,40 @@ export interface TrackBarrier {
   color?: string;
 }
 
+export interface TrackJunctionDef {
+  id: string;
+  kind: 'y_split' | 'y_merge' | 't_junction' | 'cross' | 'roundabout';
+  center: Vec3;
+  radius: number;
+  innerRadius?: number;
+  rotationY: number;
+  width: number;
+  armAnglesRad?: number[];
+  progress?: number;
+}
+
+export interface TrackHoleDef {
+  id: string;
+  center: Vec3;
+  radius: number;
+  shape?: 'circle' | 'rect';
+  halfX?: number;
+  halfZ?: number;
+  rotationY?: number;
+}
+
+export interface TrackTiltBridgeDef {
+  id: string;
+  center: Vec3;
+  halfX: number;
+  halfZ: number;
+  rotationY: number;
+  axis: 'pitch' | 'roll';
+  maxAngleRad: number;
+  speed: number;
+  phaseOffset?: number;
+}
+
 export interface TrackDefinition {
   id: string;
   name: string;
@@ -197,6 +231,9 @@ export interface TrackDefinition {
   ribbons?: TrackRibbon[];
   samples?: TrackSample[];
   segments: TrackSegment[];
+  junctions?: TrackJunctionDef[];
+  holes?: TrackHoleDef[];
+  tiltingBridges?: TrackTiltBridgeDef[];
   checkpoints: TrackCheckpoint[];
   powerUpSpawns: Vec3[];
   decorations: TrackDecoration[];

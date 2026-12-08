@@ -4,6 +4,7 @@ import {
   TrackDefinition,
   TrackSample,
   TrackSegment,
+  generateJunctionMeshData,
   segmentLength3D,
   segmentYaw,
 } from '@rouzrun/shared';
@@ -24,6 +25,13 @@ export class TrackRenderer {
     base: { x: number; y: number; z: number };
     axis: 'x' | 'y' | 'z';
     amplitude: number;
+    speed: number;
+    phaseOffset: number;
+  }> = [];
+  private animatedTiltBridges: Array<{
+    mesh: THREE.Object3D;
+    axis: 'pitch' | 'roll';
+    maxAngleRad: number;
     speed: number;
     phaseOffset: number;
   }> = [];
@@ -64,6 +72,133 @@ export class TrackRenderer {
     } else {
       for (const seg of track.segments) {
         this.buildSegmentMesh(seg, track.theme, roadTex, curbTex);
+      }
+    }
+
+    // Unified smooth junctions & roundabouts
+    if (track.junctions && track.junctions.length > 0) {
+      const jMat = new THREE.MeshStandardMaterial({
+        map: roadTex.clone(),
+        roughness: 0.78,
+        metalness: 0.05,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      (jMat.map as THREE.CanvasTexture).needsUpdate = true;
+      const curbEdgeMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.55 });
+      const centerRingMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', roughness: 0.45 });
+
+      for (const j of track.junctions) {
+        const data = generateJunctionMeshData(j);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
+        geo.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(data.uvs, 2));
+        geo.setIndex(data.indices);
+        const mesh = new THREE.Mesh(geo, jMat);
+        mesh.position.y = 0.015;
+        mesh.receiveShadow = true;
+        this.group.add(mesh);
+
+        // Smooth curb rails along outer boundary segments between road arms
+        for (const run of data.curbRuns) {
+          for (let i = 0; i < run.length - 1; i++) {
+            const p0 = run[i];
+            const p1 = run[i + 1];
+            const len = Math.hypot(p1.x - p0.x, p1.z - p0.z);
+            if (len < 0.2) continue;
+            const segMesh = new THREE.Mesh(
+              new THREE.BoxGeometry(0.45, 0.28, len + 0.15),
+              curbEdgeMat
+            );
+            segMesh.position.set((p0.x + p1.x) * 0.5, j.center.y + 0.14, (p0.z + p1.z) * 0.5);
+            segMesh.rotation.y = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+            this.group.add(segMesh);
+          }
+        }
+
+        if (j.kind === 'roundabout') {
+          const innerR = Math.max(3.5, j.innerRadius ?? j.radius * 0.42);
+          const hub = new THREE.Mesh(
+            new THREE.CylinderGeometry(innerR - 0.3, innerR, 0.75, 28),
+            centerRingMat
+          );
+          hub.position.set(j.center.x, j.center.y + 0.38, j.center.z);
+          hub.castShadow = true;
+          this.group.add(hub);
+        }
+      }
+    }
+
+    // Track holes (visible bottomless drop cutouts + hazard rim)
+    if (track.holes && track.holes.length > 0) {
+      const holeCoreMat = new THREE.MeshBasicMaterial({ color: '#020617' });
+      const holeRimMat = new THREE.MeshStandardMaterial({
+        color: '#facc15',
+        emissive: '#f59e0b',
+        emissiveIntensity: 0.45,
+        roughness: 0.35,
+      });
+      for (const h of track.holes) {
+        if (h.shape === 'rect' && h.halfX && h.halfZ) {
+          const voidBox = new THREE.Mesh(
+            new THREE.BoxGeometry(h.halfX * 2, 0.22, h.halfZ * 2),
+            holeCoreMat
+          );
+          voidBox.position.set(h.center.x, h.center.y - 0.03, h.center.z);
+          voidBox.rotation.y = h.rotationY ?? 0;
+          this.group.add(voidBox);
+        } else {
+          const rim = new THREE.Mesh(
+            new THREE.TorusGeometry(h.radius, 0.22, 10, 28),
+            holeRimMat
+          );
+          rim.rotation.x = Math.PI / 2;
+          rim.position.set(h.center.x, h.center.y + 0.08, h.center.z);
+          const voidDisc = new THREE.Mesh(
+            new THREE.CylinderGeometry(h.radius * 0.96, h.radius * 0.96, 0.28, 24),
+            holeCoreMat
+          );
+          voidDisc.position.set(h.center.x, h.center.y - 0.05, h.center.z);
+          this.group.add(rim, voidDisc);
+        }
+      }
+    }
+
+    // Animated tilting bridges
+    if (track.tiltingBridges && track.tiltingBridges.length > 0) {
+      const deckMat = new THREE.MeshStandardMaterial({ color: '#b45309', roughness: 0.55 });
+      const trimMat = new THREE.MeshStandardMaterial({ color: '#fef08a', roughness: 0.35 });
+      for (const tb of track.tiltingBridges) {
+        const pivot = new THREE.Group();
+        pivot.position.set(tb.center.x, tb.center.y, tb.center.z);
+        pivot.rotation.y = tb.rotationY;
+
+        const deckGroup = new THREE.Group();
+        const plank = new THREE.Mesh(
+          new THREE.BoxGeometry(tb.halfX * 2, 0.5, tb.halfZ * 2),
+          deckMat
+        );
+        plank.position.y = -0.25;
+        plank.receiveShadow = true;
+        plank.castShadow = true;
+        const stripe = new THREE.Mesh(
+          new THREE.BoxGeometry(tb.halfX * 2 + 0.25, 0.16, 1.4),
+          trimMat
+        );
+        stripe.position.y = -0.05;
+        deckGroup.add(plank, stripe);
+        pivot.add(deckGroup);
+        this.group.add(pivot);
+
+        this.animatedTiltBridges.push({
+          mesh: deckGroup,
+          axis: tb.axis,
+          maxAngleRad: tb.maxAngleRad,
+          speed: tb.speed,
+          phaseOffset: tb.phaseOffset ?? 0,
+        });
       }
     }
 
@@ -1009,6 +1144,15 @@ export class TrackRenderer {
       );
     }
 
+    for (const tb of this.animatedTiltBridges) {
+      const ang = Math.sin(timeSec * tb.speed + tb.phaseOffset) * tb.maxAngleRad;
+      if (tb.axis === 'pitch') {
+        tb.mesh.rotation.x = ang;
+      } else {
+        tb.mesh.rotation.z = ang;
+      }
+    }
+
     if (powerUpBoxes) {
       for (const box of powerUpBoxes) {
         const m = this.powerUpMeshes.get(box.id);
@@ -1032,6 +1176,7 @@ export class TrackRenderer {
     }
     this.animatedProps = [];
     this.animatedMovingPlatforms = [];
+    this.animatedTiltBridges = [];
     this.powerUpMeshes.clear();
   }
 

@@ -152,10 +152,11 @@ export function stepGadgetsAndApplyEffects(params: {
   vehicles: VehicleSimContext[];
   track: TrackDefinition;
   dt: number;
+  turboRechargeEnabled?: boolean;
   jammedTrapIdsOut?: Set<string>;
   activeTrapPositions?: Array<{ id: string; position: Vec3 }>;
 }): GadgetHitOutcome[] {
-  const { gadgets, gadgetStates, vehicles, track, dt } = params;
+  const { gadgets, gadgetStates, vehicles, track, dt, turboRechargeEnabled = false } = params;
   const events: GadgetHitOutcome[] = [];
 
   for (const g of gadgets) {
@@ -322,7 +323,20 @@ export function stepGadgetsAndApplyEffects(params: {
 
         case 'nitro_refill_station':
           if (canTrigger) {
-            v.state.nitro = Math.min(100, v.state.nitro + 45);
+            if (turboRechargeEnabled && v.state.turboMaxSec > 0) {
+              v.state.turboRemainingSec = Math.min(
+                v.state.turboMaxSec,
+                v.state.turboRemainingSec + 1.0
+              );
+              v.state.nitro = Math.min(
+                100,
+                (v.state.turboRemainingSec / v.state.turboMaxSec) * 100
+              );
+            } else {
+              v.externalForce.x += fwdX * 16;
+              v.externalForce.z += fwdZ * 16;
+              v.boostedEffectTimer = Math.max(v.boostedEffectTimer, 0.5);
+            }
             markCooldown(2.0);
           }
           break;

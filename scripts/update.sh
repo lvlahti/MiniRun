@@ -40,34 +40,49 @@ if [[ -n "$(git -C "$REPO_DIR" status --porcelain)" ]]; then
   exit 1
 fi
 
-OLD_COMMIT="$(git -C "$REPO_DIR" rev-parse --short HEAD)"
 PREV_RELEASE="$(readlink -f "$CURRENT_LINK")"
-info "Current installed commit: $OLD_COMMIT ($PREV_RELEASE)"
+ACTIVE_FULL=""
+if [[ -f "$PREV_RELEASE/release-meta.json" ]]; then
+  ACTIVE_FULL="$(node -e '
+const fs = require("fs");
+try {
+  const meta = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  process.stdout.write(meta.fullCommit || "");
+} catch {}
+' "$PREV_RELEASE/release-meta.json")"
+fi
+OLD_COMMIT="${ACTIVE_FULL:0:7}"
+if [[ -z "$OLD_COMMIT" ]]; then
+  OLD_COMMIT="$(git -C "$REPO_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")"
+fi
+info "Current active release: ${OLD_COMMIT} (${PREV_RELEASE})"
 
-# 3. Fetch latest from origin/main and check if update exists
+# 3. Fetch latest from origin/main and compare against the ACTIVE built release
 info "Fetching latest changes from origin/main..."
 git -C "$REPO_DIR" fetch origin main
 
 LOCAL_FULL="$(git -C "$REPO_DIR" rev-parse HEAD)"
 REMOTE_FULL="$(git -C "$REPO_DIR" rev-parse origin/main)"
+NEW_COMMIT="$(git -C "$REPO_DIR" rev-parse --short origin/main)"
 
-if [[ "$LOCAL_FULL" == "$REMOTE_FULL" ]]; then
-  ok "Already up to date on main ($OLD_COMMIT). No restart needed."
+if [[ -n "$ACTIVE_FULL" && "$ACTIVE_FULL" == "$REMOTE_FULL" ]]; then
+  if [[ "$LOCAL_FULL" != "$REMOTE_FULL" ]] && git -C "$REPO_DIR" merge-base --is-ancestor "$LOCAL_FULL" "$REMOTE_FULL"; then
+    git -C "$REPO_DIR" merge --ff-only "$REMOTE_FULL" >/dev/null
+  fi
+  ok "Active release is already up to date on main ($NEW_COMMIT). No restart needed."
   exit 0
 fi
 
-# Ensure fast-forward is possible
-if ! git -C "$REPO_DIR" merge-base --is-ancestor HEAD origin/main; then
+if ! git -C "$REPO_DIR" merge-base --is-ancestor "$LOCAL_FULL" "$REMOTE_FULL"; then
   err "Local branch has diverged from origin/main. Refusing destructive pull."
   exit 1
 fi
 
-info "Downloading approved changes from main..."
-git -C "$REPO_DIR" pull --ff-only origin main
-NEW_COMMIT="$(git -C "$REPO_DIR" rev-parse --short HEAD)"
-info "New commit ready to build: $NEW_COMMIT"
+if [[ "$LOCAL_FULL" == "$REMOTE_FULL" && "$ACTIVE_FULL" != "$REMOTE_FULL" ]]; then
+  warn "Git HEAD is at $NEW_COMMIT, but active release is ${OLD_COMMIT}. Retrying build cleanly."
+fi
 
-# 4. Build and test new release in an isolated directory while current service stays live
+# 4. Build and test origin/main in an isolated directory BEFORE pulling HEAD or touching live service
 RELEASE_NAME="$(date +%Y%m%d_%H%M%S)_${NEW_COMMIT}"
 NEW_RELEASE="$RELEASES_DIR/$RELEASE_NAME"
 mkdir -p "$NEW_RELEASE"
@@ -76,48 +91,60 @@ cleanup_failed_release() {
   rm -rf "$NEW_RELEASE"
 }
 
-git -C "$REPO_DIR" archive HEAD | tar -x -C "$NEW_RELEASE"
+info "Staging release $RELEASE_NAME from origin/main ($NEW_COMMIT)..."
+git -C "$REPO_DIR" archive "$REMOTE_FULL" | tar -x -C "$NEW_RELEASE"
 
-info "Installing dependencies & building new release $RELEASE_NAME (live service unaffected)..."
+info "Installing dev+prod dependencies, running typecheck, build & tests (live service unaffected)..."
 if ! (
   cd "$NEW_RELEASE"
   if [[ -f package-lock.json ]]; then
-    npm ci
+    NODE_ENV=development npm ci --include=dev
   else
-    npm install
+    NODE_ENV=development npm install --include=dev
   fi
   npm run typecheck
   npm run build
   npm test
 ); then
-  err "Build or tests failed for $NEW_COMMIT. Production service was NOT touched."
+  err "Build or tests failed for $NEW_COMMIT. Production service and local git HEAD were NOT touched."
   cleanup_failed_release
   exit 1
 fi
-ok "New release $RELEASE_NAME built and passed all tests!"
 
-# 5. Backup persistent SQLite database before switching
+BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+node -e '
+const fs = require("fs");
+const [outFile, fullCommit, shortCommit, releaseId, builtAt] = process.argv.slice(1);
+fs.writeFileSync(outFile, JSON.stringify({
+  fullCommit,
+  shortCommit,
+  releaseId,
+  builtAt,
+  buildStatus: "built",
+  activatedAt: ""
+}, null, 2) + "\n");
+' "$NEW_RELEASE/release-meta.json" "$REMOTE_FULL" "$NEW_COMMIT" "$RELEASE_NAME" "$BUILT_AT"
+
+ok "New release $RELEASE_NAME built and passed all checks!"
+
+# 5. Safe online SQLite backup via node:sqlite VACUUM INTO + integrity_check
 mkdir -p "$BACKUP_DIR"
-if [[ -f "$DATA_DIR/rouzrun.db" ]]; then
+DB_PATH="$(grep -E '^DATA_DIR=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '"\r' || true)"
+DB_PATH="${DB_PATH:-$DATA_DIR}/rouzrun.db"
+if [[ -f "$DB_PATH" ]]; then
   BACKUP_FILE="$BACKUP_DIR/rouzrun_$(date +%Y%m%d_%H%M%S)_pre_${NEW_COMMIT}.db"
-  if command -v sqlite3 >/dev/null 2>&1; then
-    sqlite3 "$DATA_DIR/rouzrun.db" ".backup '$BACKUP_FILE'"
-  else
-    cp -a "$DATA_DIR/rouzrun.db" "$BACKUP_FILE"
-  fi
-  ok "Database backed up to $BACKUP_FILE"
+  node "$NEW_RELEASE/scripts/backup-db.mjs" "$DB_PATH" "$BACKUP_FILE"
+  ok "Database backed up & verified at $BACKUP_FILE"
 fi
 
-# Keep permissions aligned with service user
+# 6. Align least-privilege ownership & group access
 SERVICE_USER="$(stat -c '%U' "$DATA_DIR" 2>/dev/null || echo "minirun")"
 if id "$SERVICE_USER" >/dev/null 2>&1; then
   sudo chown -R "$SERVICE_USER:$SERVICE_USER" "$NEW_RELEASE"
+  sudo chmod -R g+rX "$NEW_RELEASE"
 fi
-chmod +x "$REPO_DIR"/scripts/*.sh
 
-# Load PORT for health check
-# shellcheck disable=SC1090
-set -a && source "$ENV_FILE" && set +a
+PORT="$(grep -E '^PORT=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '"\r' || true)"
 PORT="${PORT:-3005}"
 
 warn "Restarting ${SERVICE_NAME} service may briefly interrupt active multiplayer matches."
@@ -129,7 +156,7 @@ fi
 
 sudo systemctl restart "$SERVICE_NAME"
 
-# 6. Verify production health check; auto-rollback on failure
+# 7. Verify production health check; auto-rollback on failure
 info "Verifying health at http://127.0.0.1:${PORT}/health ..."
 HEALTH_OK=0
 for _ in $(seq 1 20); do
@@ -143,6 +170,9 @@ done
 if [[ "$HEALTH_OK" -ne 1 ]]; then
   err "Health check FAILED on $NEW_COMMIT! Rolling back automatically to $PREV_RELEASE ..."
   ln -sfn "$PREV_RELEASE" "$CURRENT_LINK"
+  if id "$SERVICE_USER" >/dev/null 2>&1; then
+    sudo chown -h "$SERVICE_USER:$SERVICE_USER" "$CURRENT_LINK" || true
+  fi
   sudo systemctl restart "$SERVICE_NAME"
   sleep 2
   if curl -fsS "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
@@ -153,9 +183,24 @@ if [[ "$HEALTH_OK" -ne 1 ]]; then
   exit 1
 fi
 
+ACTIVATED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+node -e '
+const fs = require("fs");
+const [metaFile, activatedAt] = process.argv.slice(1);
+const meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+meta.buildStatus = "active";
+meta.activatedAt = activatedAt;
+fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2) + "\n");
+' "$NEW_RELEASE/release-meta.json" "$ACTIVATED_AT"
+
+# Fast-forward git HEAD ONLY after the new release is live & verified
+if [[ "$LOCAL_FULL" != "$REMOTE_FULL" ]]; then
+  git -C "$REPO_DIR" merge --ff-only "$REMOTE_FULL"
+fi
+
 echo "$NEW_RELEASE" >> "$HISTORY_FILE"
 
-# Prune old releases beyond last 5 (never touches shared/ or backups/)
+# Prune old releases beyond last 5 (never touches shared/, active, or previous release)
 mapfile -t OLD_RELS < <(ls -1dt "$RELEASES_DIR"/* 2>/dev/null | tail -n +6 || true)
 for r in "${OLD_RELS[@]}"; do
   if [[ "$r" != "$NEW_RELEASE" && "$r" != "$PREV_RELEASE" ]]; then

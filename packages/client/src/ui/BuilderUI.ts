@@ -12,6 +12,7 @@ import {
 } from '@rouzrun/shared';
 import { AudioManager } from '../audio/AudioManager.js';
 import { BuildToolKind } from '../engine/GameEngine.js';
+import { renderItemThumbnail } from '../graphics/ItemThumbnailRenderer.js';
 
 export type BuilderTab = 'traps' | 'gadgets' | 'eraser' | 'hand';
 
@@ -98,13 +99,12 @@ export function renderBuilderUI(
         .map((item) => {
           if (item.kind === 'eraser') {
             return `
-              <div class="trap-card card-eraser ${state.activeTool === 'eraser' ? 'selected' : ''}" data-hand-kind="eraser" data-uid="${item.uid}">
+              <div class="trap-card card-eraser ${state.activeTool === 'eraser' ? 'selected' : ''}" data-hand-kind="eraser" data-uid="${item.uid}" data-tip-kind="eraser" data-tip-id="eraser">
                 <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:900;">
                   <span style="color:#d8b4fe;">🧹 ERASER</span>
                   <button class="btn btn-dark btn-xs hand-discard" data-uid="${item.uid}" title="Discard">✕</button>
                 </div>
-                <div style="font-weight:900;font-size:13px;">Universal Eraser</div>
-                <div style="font-size:11px;color:#cbd5e1;">Remove 1 trap or gadget</div>
+                <img src="${renderItemThumbnail('eraser', 'eraser')}" alt="Eraser" style="width:58px;height:58px;object-fit:contain;margin:2px auto;display:block;"/>
               </div>
             `;
           }
@@ -113,16 +113,15 @@ export function renderBuilderUI(
             if (!g) return '';
             const sel = state.activeTool === 'gadget' && state.selectedGadget === g.id;
             return `
-              <div class="trap-card card-gadget ${sel ? 'selected' : ''}" data-hand-kind="gadget" data-id="${g.id}">
+              <div class="trap-card card-gadget ${sel ? 'selected' : ''}" data-hand-kind="gadget" data-id="${g.id}" data-tip-kind="gadget" data-tip-id="${g.id}">
                 <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:900;">
-                  <span style="color:${g.accentColor};">🛠 ${g.category.toUpperCase()}</span>
+                  <span style="color:${g.accentColor};">🛠</span>
                   <div style="display:flex;gap:3px;">
                     <button class="btn btn-dark btn-xs bld-prev" data-pkind="gadget" data-pid="${g.id}">👁</button>
                     <button class="btn btn-dark btn-xs hand-discard" data-uid="${item.uid}">✕</button>
                   </div>
                 </div>
-                <div style="font-weight:900;font-size:13px;">${g.name}</div>
-                <div style="font-size:11px;color:#cbd5e1;">Helpful Gadget</div>
+                <img src="${renderItemThumbnail('gadget', g.id)}" alt="${g.name}" style="width:58px;height:58px;object-fit:contain;margin:2px auto;display:block;"/>
               </div>
             `;
           }
@@ -130,16 +129,15 @@ export function renderBuilderUI(
           if (!t) return '';
           const sel = state.activeTool === 'trap' && state.selectedTrap === t.id;
           return `
-            <div class="trap-card ${sel ? 'selected' : ''}" data-hand-kind="trap" data-id="${t.id}">
+            <div class="trap-card ${sel ? 'selected' : ''}" data-hand-kind="trap" data-id="${t.id}" data-tip-kind="trap" data-tip-id="${t.id}">
               <div style="display:flex;justify-content:space-between;font-size:11px;font-weight:900;">
-                <span style="color:${t.accentColor};">💣 ${t.tier.toUpperCase()}</span>
+                <span style="color:${t.accentColor};">💣</span>
                 <div style="display:flex;gap:3px;">
                   <button class="btn btn-dark btn-xs bld-prev" data-pkind="trap" data-pid="${t.id}">👁</button>
                   <button class="btn btn-dark btn-xs hand-discard" data-uid="${item.uid}">✕</button>
                 </div>
               </div>
-              <div style="font-weight:900;font-size:13px;">${t.name}</div>
-              <div style="font-size:11px;color:#cbd5e1;">${'🔥'.repeat(t.dangerLevel)}</div>
+              <img src="${renderItemThumbnail('trap', t.id)}" alt="${t.name}" style="width:58px;height:58px;object-fit:contain;margin:2px auto;display:block;"/>
             </div>
           `;
         })
@@ -154,16 +152,16 @@ export function renderBuilderUI(
         const canAfford = state.unlimitedBudget || state.credits >= g.cost;
         const sel = state.activeTool === 'gadget' && state.selectedGadget === g.id;
         return `
-          <div class="trap-card card-gadget ${sel ? 'selected' : ''} ${canAfford ? '' : 'disabled'}" data-gadget="${g.id}">
+          <div class="trap-card card-gadget ${sel ? 'selected' : ''} ${canAfford ? '' : 'disabled'}" data-gadget="${g.id}" data-tip-kind="gadget" data-tip-id="${g.id}">
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:900;">
-              <span style="color:${g.accentColor};">#${g.number} ${g.category.toUpperCase()}</span>
+              <span style="color:${g.accentColor};">#${g.number}</span>
               <div style="display:flex;align-items:center;gap:4px;">
                 <span style="color:var(--accent-yellow);">${state.unlimitedBudget ? 'FREE' : `${g.cost}c`}</span>
                 <button class="btn btn-dark btn-xs bld-prev" data-pkind="gadget" data-pid="${g.id}">👁</button>
               </div>
             </div>
-            <div style="font-weight:900;font-size:13px;line-height:1.15;">${g.name}</div>
-            <div style="font-size:11px;color:var(--text-muted);">${g.isDriveableSurface ? '🛣 Solid Surface' : '✨ Utility'}</div>
+            <img src="${renderItemThumbnail('gadget', g.id)}" alt="${g.name}" style="width:52px;height:52px;object-fit:contain;margin:2px auto;display:block;"/>
+            <div style="font-weight:900;font-size:11.5px;line-height:1.15;text-align:center;">${g.name}</div>
           </div>
         `;
       })
@@ -185,16 +183,16 @@ export function renderBuilderUI(
         const canAfford = state.unlimitedBudget || state.credits >= t.cost;
         const sel = state.activeTool === 'trap' && state.selectedTrap === t.id;
         return `
-          <div class="trap-card ${sel ? 'selected' : ''} ${canAfford ? '' : 'disabled'}" data-trap="${t.id}">
+          <div class="trap-card ${sel ? 'selected' : ''} ${canAfford ? '' : 'disabled'}" data-trap="${t.id}" data-tip-kind="trap" data-tip-id="${t.id}">
             <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;font-weight:900;">
-              <span style="color:${t.accentColor};">#${t.number} ${t.tier.toUpperCase()}</span>
+              <span style="color:${t.accentColor};">#${t.number}</span>
               <div style="display:flex;align-items:center;gap:4px;">
                 <span style="color:var(--accent-yellow);">${state.unlimitedBudget ? 'FREE' : `${t.cost}c`}</span>
                 <button class="btn btn-dark btn-xs bld-prev" data-pkind="trap" data-pid="${t.id}">👁</button>
               </div>
             </div>
-            <div style="font-weight:900;font-size:13px;line-height:1.15;">${t.name}</div>
-            <div style="font-size:11px;color:var(--text-muted);">${t.supportsManualTrigger ? '⚡ Manual/Auto' : '⚙ Auto'}</div>
+            <img src="${renderItemThumbnail('trap', t.id)}" alt="${t.name}" style="width:52px;height:52px;object-fit:contain;margin:2px auto;display:block;"/>
+            <div style="font-weight:900;font-size:11.5px;line-height:1.15;text-align:center;">${t.name}</div>
           </div>
         `;
       })
@@ -307,6 +305,7 @@ export function renderBuilderUI(
 
         <div class="trap-strip">${cardsHtml}</div>
       </div>
+      <div class="item-hover-tooltip" id="bld-tooltip" style="display:none;"></div>
     </div>
   `;
 
@@ -335,6 +334,44 @@ export function renderBuilderUI(
   });
   container.querySelector('#bld-search')?.addEventListener('input', (e) => {
     cb.onFilterChange({ searchQuery: (e.target as HTMLInputElement).value });
+  });
+
+  const tipEl = container.querySelector('#bld-tooltip') as HTMLElement | null;
+  container.querySelectorAll('[data-tip-kind]').forEach((el) => {
+    el.addEventListener('pointerenter', () => {
+      if (!tipEl) return;
+      const hEl = el as HTMLElement;
+      const k = hEl.dataset.tipKind;
+      const id = hEl.dataset.tipId ?? '';
+      let title = 'Universal Eraser';
+      let badge = 'ERASER';
+      let color = '#c084fc';
+      let desc = 'Remove any single placed trap or gadget on the track.';
+      if (k === 'trap') {
+        const t = TRAP_REGISTRY[id as TrapId];
+        if (!t) return;
+        title = t.name;
+        badge = `TRAP • ${t.tier.toUpperCase()}`;
+        color = '#f43f5e';
+        desc = t.description;
+      } else if (k === 'gadget') {
+        const g = GADGET_REGISTRY[id as GadgetId];
+        if (!g) return;
+        title = g.name;
+        badge = `GADGET • ${g.category.toUpperCase()}`;
+        color = '#14b8a6';
+        desc = g.description;
+      }
+      tipEl.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;"><b>${title}</b><span style="font-size:10px;font-weight:900;padding:2px 7px;border-radius:999px;background:${color};color:#0f172a;">${badge}</span></div><div style="font-size:12px;color:#e2e8f0;">${desc}</div>`;
+      tipEl.style.display = 'block';
+      const r = hEl.getBoundingClientRect();
+      tipEl.style.left = `${Math.min(window.innerWidth - 302, Math.max(12, r.left))}px`;
+      tipEl.style.top = `${Math.max(12, r.top - 8)}px`;
+      tipEl.style.transform = 'translateY(-100%)';
+    });
+    el.addEventListener('pointerleave', () => {
+      if (tipEl) tipEl.style.display = 'none';
+    });
   });
 
   // Preview buttons

@@ -120,11 +120,22 @@ export function createInitialVehicleContext(
   slotIndex: number,
   track: TrackDefinition,
   customization: VehicleCustomization,
-  options?: { maxRespawns?: number; spawnProtectionSec?: number; playerName?: string }
+  options?: {
+    maxRespawns?: number;
+    spawnProtectionSec?: number;
+    playerName?: string;
+    turboDurationSec?: number;
+    turboRemainingSec?: number;
+    turboBonusKmh?: number;
+  }
 ): VehicleSimContext {
   const start = getStartGridTransform(track, slotIndex);
   const maxRespawns = options?.maxRespawns ?? 99;
   const spawnProt = options?.spawnProtectionSec ?? 0;
+  const turboMaxSec = clamp(options?.turboDurationSec ?? 3, 0, 30);
+  const turboRemainingSec = clamp(options?.turboRemainingSec ?? turboMaxSec, 0, turboMaxSec);
+  const turboBonusKmh = clamp(options?.turboBonusKmh ?? 20, 0, 100);
+  const initialNitroPct = turboMaxSec > 0 ? clamp((turboRemainingSec / turboMaxSec) * 100, 0, 100) : 0;
   return {
     playerId,
     playerName: options?.playerName,
@@ -149,7 +160,10 @@ export function createInitialVehicleContext(
       driftAngle: 0,
       groundedWheels: 4,
       wheelCompression: [0.35, 0.35, 0.35, 0.35],
-      nitro: 75,
+      nitro: initialNitroPct,
+      turboRemainingSec,
+      turboMaxSec,
+      turboBonusKmh,
       isDrifting: false,
       isBoosting: false,
       isGrounded: true,
@@ -290,6 +304,9 @@ export function cloneVehicleSimContext(src: VehicleSimContext, dst?: VehicleSimC
   ds.groundedWheels = s.groundedWheels;
   for (let i = 0; i < 4; i++) ds.wheelCompression[i] = s.wheelCompression[i];
   ds.nitro = s.nitro;
+  ds.turboRemainingSec = s.turboRemainingSec;
+  ds.turboMaxSec = s.turboMaxSec;
+  ds.turboBonusKmh = s.turboBonusKmh;
   ds.isDrifting = s.isDrifting;
   ds.isBoosting = s.isBoosting;
   ds.isGrounded = s.isGrounded;
@@ -474,6 +491,9 @@ export function stepVehiclePhysics(
     nitroStrength?: number;
     nitroEnabled?: boolean;
     maxSpeedKmh?: number;
+    turboSpeedBonusKmh?: number;
+    turboDurationSec?: number;
+    turboRechargeEnabled?: boolean;
     maxBoostedSpeedKmh?: number;
     jumpForce?: number;
     jumpCooldownSec?: number;
@@ -585,14 +605,24 @@ export function stepVehiclePhysics(
     ? clamp(options.maxSpeedKmh!, 30, 180) * KMH_TO_MS
     : cfg.maxSpeed;
   const maxSpeed = configuredMaxMs * (isGiant ? 1.04 : isShrink ? 1.03 : 1.0);
-  const boostHeadroomMs = hasHostLimit
-    ? Math.max(
-        0,
-        clamp(options.maxBoostedSpeedKmh ?? options.maxSpeedKmh! * 1.28, options.maxSpeedKmh!, 220) *
-          KMH_TO_MS -
-          maxSpeed
-      )
-    : cfg.nitroExtraTopSpeed * nitroMul;
+  const resolvedBonusKmh = clamp(
+    options.turboSpeedBonusKmh ??
+      (typeof options.maxBoostedSpeedKmh === 'number'
+        ? Math.max(0, options.maxBoostedSpeedKmh - (options.maxSpeedKmh ?? maxSpeed / KMH_TO_MS))
+        : 20),
+    0,
+    100
+  );
+  const resolvedTurboMaxSec = clamp(options.turboDurationSec ?? s.turboMaxSec ?? 3, 0, 30);
+  const turboRechargeEnabled = options.turboRechargeEnabled ?? false;
+  s.turboMaxSec = resolvedTurboMaxSec;
+  s.turboBonusKmh = resolvedBonusKmh;
+  if (resolvedTurboMaxSec <= 0) {
+    s.turboRemainingSec = 0;
+  } else {
+    s.turboRemainingSec = clamp(s.turboRemainingSec, 0, resolvedTurboMaxSec);
+  }
+  const boostHeadroomMs = resolvedBonusKmh * KMH_TO_MS;
 
   const canControl = options.allowControl && s.stunTimer <= 0 && !s.finished && s.bubbleTimer <= 0;
   const rawThrottleCmd = canControl ? clamp(input.throttle, -1, 1) : 0;
@@ -658,8 +688,9 @@ export function stepVehiclePhysics(
     1 - Math.exp(-16 * dt)
   );
 
-  // Nitro ramp & fuel management
-  const canBoost = wantNitro && s.nitro > 1.5;
+  // Authoritative relative Turbo reserve management (never refills unless explicitly enabled)
+  const turboActiveAllowed = nitroEnabled && resolvedTurboMaxSec > 0 && resolvedBonusKmh > 0;
+  const canBoost = turboActiveAllowed && wantNitro && s.turboRemainingSec > 0.001;
   s.isBoosting = canBoost || ctx.boostedEffectTimer > 0;
   ctx.nitroBlend = lerp(
     ctx.nitroBlend,
@@ -667,10 +698,15 @@ export function stepVehiclePhysics(
     1 - Math.exp(-cfg.nitroRampRate * dt)
   );
   if (canBoost) {
-    s.nitro = Math.max(0, s.nitro - cfg.nitroDrainRate * dt);
-  } else if (nitroEnabled) {
-    s.nitro = Math.min(100, s.nitro + cfg.nitroPassiveRegen * dt);
+    s.turboRemainingSec = Math.max(0, s.turboRemainingSec - dt);
+    if (s.turboRemainingSec < 1e-6) s.turboRemainingSec = 0;
+  } else if (turboRechargeEnabled && resolvedTurboMaxSec > 0 && nitroEnabled) {
+    s.turboRemainingSec = Math.min(resolvedTurboMaxSec, s.turboRemainingSec + 0.12 * dt);
   }
+  s.nitro =
+    resolvedTurboMaxSec > 0
+      ? clamp((s.turboRemainingSec / resolvedTurboMaxSec) * 100, 0, 100)
+      : 0;
 
   // Apply track conveyor/bounce/lowGrav zones at elapsedMs
   const tSec = options.raceElapsedMs * 0.001;
@@ -714,7 +750,7 @@ export function stepVehiclePhysics(
 
   // Check moving track platforms + driveable gadgets as valid surfaces
   const sampleAllSurfaces = (px: number, py: number, pz: number, maxStepUp: number) => {
-    const roadHit = queryTrackSurface(track, px, py, pz, maxStepUp, 0.25);
+    const roadHit = queryTrackSurface(track, px, py, pz, maxStepUp, 0.25, options.raceElapsedMs);
     const gadHit = queryGadgetSurface(options.gadgets, options.gadgetStates, px, py, pz, maxStepUp);
 
     let platHitY = -Infinity;
@@ -952,7 +988,13 @@ export function stepVehiclePhysics(
 
   if (groundedNow) {
     const torqueFactor = sampleTorqueCurve(s.rpm, cfg.torqueCurve);
-    const topTarget = maxSpeed + ctx.nitroBlend * boostHeadroomMs;
+    const relativeBoostTarget = Math.min(
+      maxSpeed + boostHeadroomMs,
+      Math.max(0, vFwd) + boostHeadroomMs
+    );
+    const topTarget = canBoost
+      ? relativeBoostTarget
+      : maxSpeed + (ctx.boostedEffectTimer > 0 ? ctx.nitroBlend * boostHeadroomMs : 0);
     const effReverseMax = Math.min(cfg.reverseMaxSpeed, maxSpeed * 0.65);
 
     if (wantsReverseDrive) {
@@ -968,20 +1010,25 @@ export function stepVehiclePhysics(
           effWheelRadius;
         longForce -= rawForce * surfSpec.accelMultiplier;
       }
-    } else if (ctx.throttleSmoothed > 0.02) {
+    } else if (ctx.throttleSmoothed > 0.02 || canBoost) {
       const shiftCut = ctx.shiftTimer > 0 ? 0.35 : 1.0;
+      const throttleOrBoost = Math.max(ctx.throttleSmoothed, canBoost ? 0.85 : 0);
       // Regulate propulsion smoothly as forward speed approaches host topTarget (without clipping external forces!)
-      const speedTaper = clamp((topTarget - vFwd) / Math.max(5.5, topTarget * 0.36), 0, 1.05);
+      const taperSpan = canBoost
+        ? Math.max(3.5, Math.min(6.0, Math.max(4.0, boostHeadroomMs * 0.75)))
+        : Math.max(5.5, topTarget * 0.36);
+      const speedTaper = clamp((topTarget - vFwd) / taperSpan, 0, 1.05);
+      const bonusForceScale = clamp(boostHeadroomMs / 8, 0.5, 1.35);
       const gearTorque =
         (cfg.enginePeakTorque *
           torqueFactor *
           activeGearRatio *
           cfg.finalDrive *
-          (1 + ctx.nitroBlend * (cfg.nitroTorqueMultiplier - 1) * nitroMul)) /
+          (1 + ctx.nitroBlend * (cfg.nitroTorqueMultiplier - 1) * bonusForceScale * nitroMul)) /
         effWheelRadius;
-      const nitroPush = canBoost ? ctx.nitroBlend * cfg.nitroExtraForce * nitroMul : 0;
+      const nitroPush = canBoost ? ctx.nitroBlend * cfg.nitroExtraForce * 0.96 * bonusForceScale * nitroMul : 0;
       longForce +=
-        (gearTorque * ctx.throttleSmoothed + nitroPush) *
+        (gearTorque * throttleOrBoost + nitroPush) *
         shiftCut *
         speedTaper *
         surfSpec.accelMultiplier;
@@ -1001,6 +1048,11 @@ export function stepVehiclePhysics(
     if (handbrake && !drifting && Math.abs(vFwd) > 0.2) {
       longForce -=
         Math.sign(vFwd) * cfg.handbrakeForce * surfSpec.longitudinalGrip * gripBuffMul;
+    }
+
+    if (!canBoost && ctx.boostedEffectTimer <= 0 && vFwd > maxSpeed + 0.12) {
+      // Smooth aerodynamic return toward maxSpeed when turbo ends/expires
+      longForce -= (vFwd - maxSpeed) * effMass * 0.72;
     }
 
     if (ctx.throttleSmoothed <= 0.05 && ctx.brakeSmoothed <= 0.05) {
@@ -1075,7 +1127,9 @@ export function stepVehiclePhysics(
     }
 
     if (drifting) {
-      if (nitroEnabled) s.nitro = Math.min(100, s.nitro + cfg.driftNitroChargeRate * dt);
+      if (turboRechargeEnabled && nitroEnabled && resolvedTurboMaxSec > 0) {
+        s.turboRemainingSec = Math.min(resolvedTurboMaxSec, s.turboRemainingSec + 0.25 * dt);
+      }
       const targetSlideVel =
         -Math.sign(ctx.steerSmoothed) * clamp(Math.abs(vFwd) * 0.3, 2.5, 11.5);
       vLat = lerp(vLat, targetSlideVel, 1 - Math.exp(-5.2 * dt));
@@ -1343,7 +1397,9 @@ export function stepVehiclePhysics(
       const isStunt = ctx.airTimeSec >= 0.9;
       if (isStunt && !s.finished) {
         s.stuntsCount += 1;
-        if (nitroEnabled) s.nitro = Math.min(100, s.nitro + 18);
+        if (turboRechargeEnabled && nitroEnabled && resolvedTurboMaxSec > 0) {
+          s.turboRemainingSec = Math.min(resolvedTurboMaxSec, s.turboRemainingSec + 0.4);
+        }
         ctx.events.push({ type: 'stunt', points: 5 });
       }
       ctx.events.push({
@@ -1514,7 +1570,8 @@ export function resolveVehicleCollisions(
 export function activateVehiclePowerUp(
   ctx: VehicleSimContext,
   allContexts: VehicleSimContext[],
-  dropPocketOil?: (pos: Vec3, ownerId: string) => void
+  dropPocketOil?: (pos: Vec3, ownerId: string) => void,
+  options?: { turboRechargeEnabled?: boolean }
 ): PowerUpId | null {
   const pid = ctx.state.activePowerUp;
   if (!pid || ctx.state.finished || ctx.state.respawnTimer > 0 || ctx.state.eliminated) return null;
@@ -1522,11 +1579,21 @@ export function activateVehiclePowerUp(
   ctx.state.activePowerUp = null;
   switch (pid) {
     case 'nitro_refill': {
-      ctx.state.nitro = 100;
+      if (options?.turboRechargeEnabled && ctx.state.turboMaxSec > 0) {
+        ctx.state.turboRemainingSec = Math.min(
+          ctx.state.turboMaxSec,
+          ctx.state.turboRemainingSec + 1.0
+        );
+        ctx.state.nitro = Math.min(
+          100,
+          (ctx.state.turboRemainingSec / ctx.state.turboMaxSec) * 100
+        );
+      }
+      ctx.boostedEffectTimer = Math.max(ctx.boostedEffectTimer, 0.65);
       const fx = Math.sin(ctx.state.yaw);
       const fz = Math.cos(ctx.state.yaw);
-      ctx.state.velocity.x += fx * 14;
-      ctx.state.velocity.z += fz * 14;
+      ctx.state.velocity.x += fx * 12;
+      ctx.state.velocity.z += fz * 12;
       break;
     }
     case 'shield':

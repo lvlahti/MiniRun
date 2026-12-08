@@ -78,7 +78,7 @@ export function renderLobbyUI(
         <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">
           <span class="hud-pill" style="font-size:13px;">🗺 <b>${room.track.name}</b> (${(curTrack.sizeCategory ?? 'small').toUpperCase()} • ${curTrack.routeLengthMeters ?? 550}m)</span>
           <span class="hud-pill" style="font-size:13px;">🎮 <b>${room.settings.gameMode.replace(/_/g, ' ').toUpperCase()}</b></span>
-          <span class="hud-pill" style="font-size:13px;">⚡ Max <b>${room.settings.maxSpeedKmh} km/h</b></span>
+          <span class="hud-pill" style="font-size:13px;">⚡ Max <b>${room.settings.maxSpeedKmh} km/h</b> • Turbo <b>+${room.settings.turboSpeedBonusKmh}</b> (${room.settings.turboDurationSec}s)</span>
           <span class="hud-pill" style="font-size:13px;">❤️ Respawns: <b>${room.settings.respawnsPerRound}</b>/rnd</span>
         </div>
       </div>
@@ -128,19 +128,26 @@ export function renderLobbyUI(
                 <option value="time_trial" ${room.settings.gameMode === 'time_trial' ? 'selected' : ''}>Time Trial</option>
               </select>
             </label>
-            <label>Max Speed (km/h)
+            <label>Max Speed (30-180 km/h)
               <select class="field-select" id="lob-maxspd" style="padding:5px;">
-                ${[SPEED_PRESETS.slow, SPEED_PRESETS.normal, 100, SPEED_PRESETS.fast, SPEED_PRESETS.extreme]
+                ${[30, SPEED_PRESETS.slow, SPEED_PRESETS.normal, 100, SPEED_PRESETS.fast, SPEED_PRESETS.extreme, 180]
                   .concat(
-                    [50, 80, 100, 120, 160].includes(room.settings.maxSpeedKmh)
+                    [30, 50, 80, 100, 120, 160, 180].includes(room.settings.maxSpeedKmh)
                       ? []
                       : [room.settings.maxSpeedKmh]
                   )
+                  .sort((a, b) => a - b)
                   .map(
                     (spd) => `<option value="${spd}" ${room.settings.maxSpeedKmh === spd ? 'selected' : ''}>${spd} km/h</option>`
                   )
                   .join('')}
               </select>
+            </label>
+            <label>Turbo Bonus (+${room.settings.turboSpeedBonusKmh} km/h)
+              <input class="field-input" id="lob-turbobonus" type="range" min="0" max="100" step="5" value="${room.settings.turboSpeedBonusKmh}" style="padding:4px;"/>
+            </label>
+            <label>Turbo Duration (${room.settings.turboDurationSec}s)
+              <input class="field-input" id="lob-turbodur" type="range" min="0" max="30" step="0.5" value="${room.settings.turboDurationSec}" style="padding:4px;"/>
             </label>
             <label>Respawns/Rnd
               <select class="field-select" id="lob-respawns" style="padding:5px;">
@@ -170,7 +177,8 @@ export function renderLobbyUI(
           <div style="display:flex;gap:10px;font-size:11.5px;flex-wrap:wrap;">
             <label><input type="checkbox" id="lob-pu" ${room.settings.powerUpsEnabled ? 'checked' : ''}/> Power-Ups</label>
             <label><input type="checkbox" id="lob-persist" ${room.settings.trapPersistence ? 'checked' : ''}/> Keep Traps</label>
-            <label><input type="checkbox" id="lob-nitro" ${room.settings.nitroEnabled ? 'checked' : ''}/> Nitro</label>
+            <label><input type="checkbox" id="lob-nitro" ${room.settings.nitroEnabled ? 'checked' : ''}/> Turbo Enabled</label>
+            <label><input type="checkbox" id="lob-turborecharge" ${room.settings.turboRechargeEnabled ? 'checked' : ''}/> Recharge Pickups</label>
           </div>
         `
             : ''
@@ -271,7 +279,23 @@ export function renderLobbyUI(
     });
     container.querySelector('#lob-maxspd')?.addEventListener('change', (e) => {
       const spd = Number((e.target as HTMLSelectElement).value);
-      pushSetting({ maxSpeedKmh: spd, maxBoostedSpeedKmh: Math.round(spd * 1.38) });
+      pushSetting({
+        maxSpeedKmh: spd,
+        maxBoostedSpeedKmh: spd + (room.settings.turboSpeedBonusKmh ?? 20),
+      });
+    });
+    container.querySelector('#lob-turbobonus')?.addEventListener('change', (e) => {
+      const bonus = Number((e.target as HTMLInputElement).value);
+      pushSetting({
+        turboSpeedBonusKmh: bonus,
+        maxBoostedSpeedKmh: room.settings.maxSpeedKmh + bonus,
+      });
+    });
+    container.querySelector('#lob-turbodur')?.addEventListener('change', (e) => {
+      pushSetting({ turboDurationSec: Number((e.target as HTMLInputElement).value) });
+    });
+    container.querySelector('#lob-turborecharge')?.addEventListener('change', (e) => {
+      pushSetting({ turboRechargeEnabled: (e.target as HTMLInputElement).checked });
     });
     container.querySelector('#lob-respawns')?.addEventListener('change', (e) => {
       pushSetting({ respawnsPerRound: Number((e.target as HTMLSelectElement).value) });

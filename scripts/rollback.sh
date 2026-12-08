@@ -35,9 +35,13 @@ if [[ $# -ge 1 ]]; then
   fi
   TARGET_REL="$CANDIDATE"
 else
-  # Pick most recent previous release from history or releases directory that exists and differs from current
   if [[ -f "$HISTORY_FILE" ]]; then
-    TARGET_REL="$(tac "$HISTORY_FILE" | awk -v cur="$CURRENT_REL" '$0 != cur && $0 != "" {print; exit}')"
+    while IFS= read -r line; do
+      if [[ -n "$line" && "$line" != "$CURRENT_REL" && -d "$line" ]]; then
+        TARGET_REL="$line"
+        break
+      fi
+    done < <(tac "$HISTORY_FILE")
   fi
   if [[ -z "$TARGET_REL" || ! -d "$TARGET_REL" ]]; then
     TARGET_REL="$(ls -1dt "$RELEASES_DIR"/* 2>/dev/null | awk -v cur="$CURRENT_REL" '$0 != cur {print; exit}')"
@@ -57,15 +61,18 @@ warn "Persistent database in $DATA_DIR is preserved (newer player data will NOT 
 if [[ -d "$BACKUP_DIR" ]]; then
   LATEST_BK="$(ls -1t "$BACKUP_DIR"/*.db 2>/dev/null | head -n 1 || true)"
   if [[ -n "$LATEST_BK" ]]; then
-    info "Latest pre-update DB backup available (manual restore only if schema changed): $LATEST_BK"
+    info "Latest pre-update DB backup available: $LATEST_BK"
   fi
 fi
 
+SERVICE_USER="$(stat -c '%U' "$DATA_DIR" 2>/dev/null || echo "minirun")"
 ln -sfn "$TARGET_REL" "$CURRENT_LINK"
+if id "$SERVICE_USER" >/dev/null 2>&1; then
+  sudo chown -h "$SERVICE_USER:$SERVICE_USER" "$CURRENT_LINK" || true
+fi
 sudo systemctl restart "$SERVICE_NAME"
 
-# shellcheck disable=SC1090
-set -a && source "$ENV_FILE" && set +a
+PORT="$(grep -E '^PORT=' "$ENV_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2- | tr -d '"\r' || true)"
 PORT="${PORT:-3005}"
 
 HEALTH_OK=0
@@ -80,6 +87,19 @@ done
 if [[ "$HEALTH_OK" -ne 1 ]]; then
   err "Rollback service restarted, but health check failed. Check: bash scripts/logs.sh"
   exit 1
+fi
+
+if [[ -f "$TARGET_REL/release-meta.json" ]]; then
+  node -e '
+const fs = require("fs");
+const [metaFile, activatedAt] = process.argv.slice(1);
+try {
+  const meta = JSON.parse(fs.readFileSync(metaFile, "utf8"));
+  meta.buildStatus = "active";
+  meta.activatedAt = activatedAt;
+  fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2) + "\n");
+} catch {}
+' "$TARGET_REL/release-meta.json" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" || true
 fi
 
 echo "$TARGET_REL" >> "$HISTORY_FILE"

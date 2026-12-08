@@ -25,13 +25,17 @@ bash scripts/update.sh
 
 ## Project Overview
 
-- **Party Draft & 6-Phase Party Loop:** Shared **3×3 Competitive / Turn-Based Draft** (4 Traps + 4 Helpful Gadgets + 1 Universal Eraser) → Course Building → `3 - 2 - 1 - GO!` Countdown → Racing → Round Results → Next Round (plus Free Build, Classic Trap Race, Classic Race, Extreme Deathrun, Time Trial, and Unlimited Sandbox Practice).
-- **9 Suspended Floating Arenas:** All 9 official maps float above a bottomless void with smooth Catmull-Rom spline curves, banked corners, moving platforms, tunnels, bounce pads, low-gravity zones, and conveyor strips:
-  - **Small (3):** Sky Playground (`sky_islands`), Mini Town (`mini_town`), Candy Rush (`candy_chaos`)
-  - **Medium (3):** Pirate Bay (`pirate_bay`), Frosty Peaks (`frosty_peaks`), Crazy Factory (`lava_factory`)
-  - **Large (3):** Neon Highway (`neon_highway`), Toy Room Adventure (`toy_room`), Cosmic Chaos (`cosmic_chaos`)
+- **Party Draft & Visual-Only 3×3 Cards:** Shared **3×3 Competitive / Turn-Based Draft** (4 Traps + 4 Helpful Gadgets + 1 Universal Eraser) rendered with live animated 3D thumbnail icons and localized floating hover/focus/touch tooltips (`👁 Preview` modal on click) → Course Building → `3 - 2 - 1 - GO!` Countdown → Racing → Round Results → Next Round (plus Free Build, Classic Trap Race, Classic Race, Extreme Deathrun, Time Trial, and Unlimited Sandbox Practice).
+- **9 Redesigned Floating Arenas & Smooth Junctions:** All 9 official maps float above a bottomless void with continuous multi-way junctions (`y_split`, `y_merge`, `t_junction`, `cross`, `roundabout`), cutout holes, moving platforms, animated tilting bridges, bounce pads, low-gravity zones, and conveyor strips — every mandatory ramp jump is clearable at `50 km/h` and `80 km/h` without turbo:
+  - **Small (3):** Sky Islands Circuit (`sky_islands`), Mini Town Crossroads (`mini_town`), Candy Rush Circuit (`candy_chaos`)
+  - **Medium (3):** Pirate Bay Harbor (`pirate_bay`), Frosty Peaks Summit (`frosty_peaks`), Lava Factory Core (`lava_factory`)
+  - **Large (3):** Neon Highway Grid (`neon_highway`), Toy Room Madness (`toy_room`), Cosmic Chaos Orbit (`cosmic_chaos`)
 - **40 Traps + 40 Helpful Gadgets + Universal Eraser (81 Items):** Server-authoritative placement & fairness validator, animated 3D preview modal (`👁 Preview`), and Universal Eraser capable of deleting both your own and opponent traps/gadgets.
-- **Host Speed & Survival Controls:** Host-configurable Maximum Speed (`30–180 km/h`, default `80 km/h`, presets `50 / 80 / 120 / 160`), Boosted Speed cap, Per-Round Respawn Limit (`0–10`, default `3`, presets `0 / 1 / 3 / 10`), Elimination → 4-mode Spectator Cam (`Follow`, `Free Cam`, `Cinematic`, `Overhead`), Saved Room Presets, Causal Death/Fall Attribution, Cinematic Void Falls, and Mouse-Wheel Chase Camera Zoom.
+- **Configurable Relative Turbo & Survival Controls:** Independent host settings for **Maximum Speed** (`30–180 km/h`, default `80`), **Turbo Speed Bonus** (`0–100 km/h`, default `+20`), **Turbo Duration per Round** (`0–30 s`, default `3s`, non-stacking & non-refilling unless optional `turboRechargeEnabled` is turned on), **Per-Round Respawn Limit** (`0–10`, default `3`), Elimination → 4-mode Spectator Cam (`Follow`, `Free Cam`, `Cinematic`, `Overhead`), Saved Room Presets, Causal Death/Fall Attribution, Cinematic Void Falls, and Mouse-Wheel Chase Camera Zoom.
+- **24 Balanced Cartoon Vehicles & Animated Cloth Flags:** 24 selectable cartoon vehicles across 4 categories with distinct per-vehicle procedural V8/sport/utility sound tuning, plus an integrated **Flag Studio (`256×128` PNG)** with realistic Verlet cloth fluttering on each roof/rear antenna mount.
+- **Protected 3D Custom Map Editor:** Full 3D grid/endpoint-snapping spline course builder with modular straights, curves, banks, ramps, Y-splits, T-junctions, crossroads, roundabouts, checkpoints, and Finish gates — unlocked server-side via `MAP_EDITOR_ACCESS_CODE` (timing-safe comparison + `HttpOnly` cookie session) while keeping saved custom maps publicly playable in rooms & solo mode.
+- **Multiplayer Player Nameplates:** Clean floating HUD nameplates with speed/turbo/rank/ping status, anti-overlap vertical stagger, distance scaling/fading, RTL Persian support, and Settings toggles.
+- **Full English & Persian (`fa`) Localization + Google Auth:** Complete bilingual EN/FA dictionaries with instant `LTR`/`RTL` layout switching, Google `Vazirmatn` font (plus optional self-hosted `IRANSANS_FONT_URL`), and optional **Google Identity Services** sign-in backed by SQLite migrations (`Guest` players stay ephemeral with zero DB persistence; signed-in drivers save stats, garage loadouts, flags, and presets).
 - **Real Online Multiplayer (2–16 Players):** Authoritative 60 Hz server simulation, 20 Hz snapshots, client-side prediction & reconciliation, invite codes, shareable `?join=CODE` links, map voting, chat, and optional `[BOT]` AI drivers.
 
 ---
@@ -47,12 +51,22 @@ bash scripts/update.sh
 
 ## Local Windows Development
 
+Quick batch helpers (runs client + server dev servers, tracks PIDs cleanly without killing unrelated Node processes):
+
+```powershell
+.\start-dev.bat
+.\restart-dev.bat
+.\stop-dev.bat
+```
+
+Or via npm directly:
+
 ```powershell
 npm.cmd install
 npm.cmd run dev
 ```
 
-- Client dev server: `http://localhost:5173` (proxies `/api`, `/health`, and `/socket.io` to `http://127.0.0.1:3005`)
+- Client dev server: `http://localhost:5173` (proxies `/api`, `/health`, `/assets/fonts`, and `/socket.io` to `http://127.0.0.1:3005`)
 - Game server: `http://localhost:3005`
 
 Production build & test on Windows:
@@ -103,9 +117,9 @@ bash scripts/install.sh
 
 What `install.sh` does:
 - Verifies Node.js >= 22.5, npm, git, curl, and systemd.
-- Creates a dedicated non-root `minirun` system user.
-- Creates `shared/.env` (from `.env.example`, never overwriting an existing `.env`), `shared/data/`, and `shared/backups/` outside replaceable release directories.
-- Installs dependencies with `npm ci` and builds `@rouzrun/shared`, `@rouzrun/server`, and `@rouzrun/client`.
+- Creates a dedicated non-root `minirun` system user with least-privilege group ownership (no unsafe world-writable `777` permissions).
+- Creates `shared/.env` (from `.env.example`, never overwriting an existing `.env`), `shared/data/`, `shared/backups/`, and `shared/fonts/` outside replaceable release directories, symlinking `shared/.env` and `shared/data` into the active release.
+- Installs dev + production dependencies (`NODE_ENV=development npm ci --include=dev`) and builds `@rouzrun/shared`, `@rouzrun/server`, and `@rouzrun/client`.
 - Installs and enables `/etc/systemd/system/minirun.service` (auto-starts on reboot, stays running after SSH disconnect).
 - Starts the service and verifies `http://127.0.0.1:3005/health`.
 
@@ -118,12 +132,12 @@ cd /opt/MiniRun
 bash scripts/update.sh
 ```
 
-`update.sh` performs a safe zero-waste release swap:
-1. Acquires a concurrency lock (`flock`) and verifies a clean Git working tree.
+`update.sh` performs an atomic release swap:
+1. Acquires a concurrency lock (`flock`) and verifies a clean Git working tree without modifying tracked file permissions.
 2. Fetches `origin/main` and exits cleanly if already up to date.
-3. Fast-forward pulls `main` and builds + tests the new version in an isolated `releases/<timestamp>_<sha>` folder while the live server continues running.
-4. Backs up `shared/data/rouzrun.db` into `shared/backups/`.
-5. Warns about active matches, flips the `current` symlink, restarts **only** `minirun`, and checks `/health`.
+3. Archives the fetched target ref (`origin/main`) into an isolated `releases/<timestamp>_<sha>` folder while the live server continues running, installs deps, builds all workspaces, and runs `npm test` BEFORE flipping anything live (leaving `HEAD` untouched until verification succeeds).
+4. Runs `node scripts/backup-db.mjs` (online SQLite `VACUUM INTO` + `PRAGMA integrity_check`) into `shared/backups/`.
+5. Warns about active matches, atomically swaps the `current` symlink + records `shared/release-meta.json`, updates `HEAD` fast-forward, restarts **only** `minirun`, and checks `/health`.
 6. Automatically rolls back to the previous release if `/health` fails.
 
 ---
@@ -201,16 +215,30 @@ sudo nginx -t && sudo systemctl reload nginx
 | `BASE_PATH` | `/` | Mount path (change to `/minirun` for subpath hosting) |
 | `DATA_DIR` | `./data` | Persistent SQLite directory (`shared/data` in production) |
 | `ADMIN_TOKEN` | generated | Secret header `x-admin-token` for `/api/admin/*` |
+| `SESSION_SECRET` | generated | HMAC secret for auth & editor session cookies |
+| `MAP_EDITOR_ACCESS_CODE` | empty | Server-side secret access code required to unlock the 3D Map Editor |
+| `MAP_EDITOR_ALLOWED_EMAILS` | empty | Optional comma-separated Google account emails permitted to unlock the editor |
+| `GOOGLE_AUTH_ENABLED` | `false` | Enable Google Identity Services sign-in (`true` on HTTPS domains; keep `false` for IP-only HTTP) |
+| `GOOGLE_CLIENT_ID` | empty | Google OAuth 2.0 Web Client ID (when `GOOGLE_AUTH_ENABLED=true`) |
+| `GOOGLE_CLIENT_SECRET` | empty | Optional OAuth client secret |
+| `PUBLIC_BASE_URL` | empty | Public site origin (e.g. `https://run.rouzgame.ir`) |
+| `IRANSANS_FONT_URL` | empty | Optional URL path (e.g. `/assets/fonts/iransans.woff2`) overriding default Persian `Vazirmatn` font |
+
+### Configuring Optional Features on Ubuntu
+
+- **Protected 3D Map Editor:** Edit `/opt/MiniRun/shared/.env` and set `MAP_EDITOR_ACCESS_CODE=<your-secret-code>`, then run `bash scripts/restart.sh`. Saved maps remain publicly playable for everyone while editor creation/editing stays protected.
+- **Self-Hosted IRANSans Font:** Because IRANSans is commercially licensed, the repository ships Google **Vazirmatn** by default. To use your own licensed font file, copy it to `/opt/MiniRun/shared/fonts/iransans.woff2`, set `IRANSANS_FONT_URL=/assets/fonts/iransans.woff2` in `shared/.env`, and restart.
+- **Google Authentication (HTTPS Domains vs IP-Only HTTP):** Keep `GOOGLE_AUTH_ENABLED=false` for plain HTTP IP testing (Guest mode works seamlessly without writing anything to SQLite/leaderboards). On an HTTPS domain (e.g. `https://run.rouzgame.ir`), create a Google Web OAuth Client ID with authorized JS origin `https://run.rouzgame.ir`, set `GOOGLE_AUTH_ENABLED=true` and `GOOGLE_CLIENT_ID=...` in `shared/.env`, and restart.
 
 ---
 
 ## Database Backup & Recovery
 
-`update.sh` automatically backs up `shared/data/rouzrun.db` into `shared/backups/` before each update. Manual backup & restore:
+`update.sh` runs `node scripts/backup-db.mjs` (SQLite online `VACUUM INTO` + `PRAGMA integrity_check`) into `shared/backups/` before each update. Manual backup & restore:
 
 ```bash
-# Manual backup
-cp /opt/MiniRun/shared/data/rouzrun.db /opt/MiniRun/shared/backups/manual_$(date +%F).db
+# Safe online SQLite backup
+node /opt/MiniRun/current/scripts/backup-db.mjs /opt/MiniRun/shared/data/rouzrun.db /opt/MiniRun/shared/backups/manual_$(date +%F).db
 
 # Manual restore (stop service first)
 bash scripts/stop.sh

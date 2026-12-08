@@ -177,7 +177,32 @@ export type VehicleModelId =
   | 'banana'
   | 'shopping_cart'
   | 'toy_car'
-  | 'retro_racer';
+  | 'retro_racer'
+  | 'mini_formula'
+  | 'mini_hatch'
+  | 'bubble_car'
+  | 'retro_muscle'
+  | 'drift_coupe'
+  | 'explorer_jeep'
+  | 'camper_van'
+  | 'fire_truck'
+  | 'delivery_van'
+  | 'electric_bolt'
+  | 'duck_mobile'
+  | 'dino_mobile';
+
+export type FlagShape = 'rect' | 'pennant' | 'swallowtail';
+export type FlagSize = 'sm' | 'md' | 'lg';
+export type FlagMountSide = 'center' | 'left' | 'right';
+
+export interface VehicleFlagConfig {
+  enabled: boolean;
+  imageDataUrl: string;
+  shape: FlagShape;
+  size: FlagSize;
+  poleColor: string;
+  mountSide: FlagMountSide;
+}
 
 export type WheelStyle = 'chunky' | 'sport' | 'offroad' | 'neon' | 'retro';
 export type SpoilerStyle = 'none' | 'wing' | 'ducktail' | 'rocket' | 'double';
@@ -198,6 +223,7 @@ export interface VehicleCustomization {
   racingNumber: number;
   licensePlate: string;
   victoryAnim: VictoryAnim;
+  flag?: VehicleFlagConfig;
 }
 
 export type PowerUpId =
@@ -236,7 +262,10 @@ export interface RoomSettings {
   respawnsPerRound: number; // 0..10
   spawnProtectionSec: number;
   maxSpeedKmh: number; // 30..180 step 5
-  maxBoostedSpeedKmh: number; // 30..220
+  turboSpeedBonusKmh: number; // 0..100 step 5
+  turboDurationSec: number; // 0..30 step 0.5
+  turboRechargeEnabled: boolean; // default false
+  maxBoostedSpeedKmh: number; // derived/compat: maxSpeedKmh + turboSpeedBonusKmh
   nitroEnabled: boolean;
   powerUpsEnabled: boolean;
   nitroStrength: number; // 0.6 to 1.5
@@ -412,6 +441,9 @@ export interface VehicleNetState {
   groundedWheels: number; // 0..4
   wheelCompression: [number, number, number, number]; // FL, FR, RL, RR (0..1)
   nitro: number; // 0..100
+  turboRemainingSec: number;
+  turboMaxSec: number;
+  turboBonusKmh: number;
   isDrifting: boolean;
   isBoosting: boolean;
   isGrounded: boolean;

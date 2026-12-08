@@ -19,6 +19,18 @@ const MODEL_AUDIO_PROFILES: Record<VehicleModelId, EngineModelProfile> = {
   shopping_cart: { pitchScale: 1.28, cutoffBias: 1.14, decelPresence: 0.6 },
   toy_car: { pitchScale: 1.32, cutoffBias: 1.1, decelPresence: 0.7 },
   retro_racer: { pitchScale: 0.92, cutoffBias: 0.94, decelPresence: 1.25 },
+  mini_formula: { pitchScale: 1.35, cutoffBias: 1.25, decelPresence: 1.15 },
+  mini_hatch: { pitchScale: 1.12, cutoffBias: 1.0, decelPresence: 0.85 },
+  bubble_car: { pitchScale: 1.22, cutoffBias: 1.05, decelPresence: 0.75 },
+  retro_muscle: { pitchScale: 0.82, cutoffBias: 0.92, decelPresence: 1.35 },
+  drift_coupe: { pitchScale: 1.08, cutoffBias: 1.12, decelPresence: 1.2 },
+  explorer_jeep: { pitchScale: 0.86, cutoffBias: 0.88, decelPresence: 1.1 },
+  camper_van: { pitchScale: 0.84, cutoffBias: 0.86, decelPresence: 0.85 },
+  fire_truck: { pitchScale: 0.76, cutoffBias: 0.8, decelPresence: 1.2 },
+  delivery_van: { pitchScale: 0.88, cutoffBias: 0.9, decelPresence: 0.9 },
+  electric_bolt: { pitchScale: 1.36, cutoffBias: 1.3, decelPresence: 0.45 },
+  duck_mobile: { pitchScale: 1.18, cutoffBias: 1.02, decelPresence: 0.8 },
+  dino_mobile: { pitchScale: 0.9, cutoffBias: 0.95, decelPresence: 1.15 },
 };
 
 const ENGINE_LAYERS = [

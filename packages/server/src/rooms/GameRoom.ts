@@ -59,6 +59,7 @@ import {
 import { Server } from 'socket.io';
 import { computeBotInput } from '../ai/botDriver.js';
 import { GameDatabase } from '../db/database.js';
+import { sanitizeVehicleCustomization } from '../utils/flagValidator.js';
 
 const AVATAR_COLORS = [
   '#ff5252',
@@ -91,6 +92,7 @@ interface BuildHistoryEntry {
 interface InternalPlayer extends PlayerInfo {
   socketId: string | null;
   sessionToken: string;
+  accountId?: string;
   muted: boolean;
   lastChatAt: number;
   disconnectTimer?: ReturnType<typeof setTimeout>;
@@ -128,6 +130,7 @@ export class GameRoom {
   private tempOils: TemporaryOilPatch[] = [];
   private vehicles = new Map<string, VehicleSimContext>();
   private respawnsConsumedByPlayer = new Map<string, number>();
+  private turboRemainingByPlayer = new Map<string, number>();
   private eliminatedPlayers = new Set<string>();
   private chat: ChatMessage[] = [];
 
@@ -181,7 +184,7 @@ export class GameRoom {
       { ...params.settings, isPublic: params.isPublic },
       base
     );
-    this.track = params.customTrack ?? getMapById(this.settings.mapId);
+    this.track = params.customTrack ?? this.resolveTrackById(this.settings.mapId);
     this.initPowerUpBoxes();
   }
 
@@ -243,6 +246,12 @@ export class GameRoom {
     };
   }
 
+  private resolveTrackById(mapId: string): TrackDefinition {
+    const custom = this.db?.getCustomMap(mapId);
+    if (custom) return custom.definition;
+    return getMapById(mapId);
+  }
+
   private getPublicPlayerList(): PlayerInfo[] {
     return Array.from(this.players.values()).map((p) => ({
       id: p.id,
@@ -276,6 +285,7 @@ export class GameRoom {
     customization: VehicleCustomization;
     asSpectator?: boolean;
     sessionToken?: string;
+    accountId?: string;
   }): { ok: boolean; error?: string; player?: InternalPlayer } {
     // Check reconnection first
     if (params.sessionToken) {
@@ -293,6 +303,10 @@ export class GameRoom {
             const used = this.respawnsConsumedByPlayer.get(existing.id) ?? 0;
             vCtx.state.remainingRespawns = Math.max(0, this.settings.respawnsPerRound - used);
             vCtx.state.eliminated = this.eliminatedPlayers.has(existing.id) || vCtx.state.eliminated;
+            const savedTurbo = this.turboRemainingByPlayer.get(existing.id);
+            if (typeof savedTurbo === 'number') {
+              vCtx.state.turboRemainingSec = Math.min(this.settings.turboDurationSec, savedTurbo);
+            }
             existing.eliminated = vCtx.state.eliminated;
             existing.remainingRespawns = vCtx.state.remainingRespawns;
           }
@@ -326,7 +340,7 @@ export class GameRoom {
       ready: false,
       pingMs: 0,
       connected: true,
-      customization: params.customization ?? createDefaultCustomization(idx),
+      customization: sanitizeVehicleCustomization(params.customization, createDefaultCustomization(idx)),
       totalScore: 0,
       finishesCount: 0,
       totalFinishTimeMs: 0,
@@ -336,6 +350,7 @@ export class GameRoom {
       remainingRespawns: this.settings.respawnsPerRound,
       socketId: params.socketId,
       sessionToken,
+      accountId: params.accountId,
       muted: false,
       lastChatAt: 0,
       latestInput: {
@@ -451,7 +466,7 @@ export class GameRoom {
     }
 
     if (patch.mapId) {
-      this.track = getMapById(this.settings.mapId);
+      this.track = this.resolveTrackById(this.settings.mapId);
       this.initPowerUpBoxes();
     }
     this.emitToRoom('room:state', this.getFullState());
@@ -487,7 +502,7 @@ export class GameRoom {
   updateCustomization(playerId: string, custom: VehicleCustomization): void {
     const p = this.players.get(playerId);
     if (!p) return;
-    p.customization = custom;
+    p.customization = sanitizeVehicleCustomization(custom, p.customization);
     this.emitToRoom('room:state', this.getFullState());
   }
 
@@ -587,7 +602,7 @@ export class GameRoom {
         }
       }
       this.settings.mapId = topMap;
-      this.track = getMapById(topMap);
+      this.track = this.resolveTrackById(topMap);
       this.initPowerUpBoxes();
     }
 
@@ -683,11 +698,13 @@ export class GameRoom {
 
     this.eliminatedPlayers.clear();
     this.respawnsConsumedByPlayer.clear();
+    this.turboRemainingByPlayer.clear();
     for (const p of this.players.values()) {
       p.roundCredits = this.settings.trapBudget;
       p.draftInventory = [];
       p.eliminated = false;
       p.remainingRespawns = this.settings.respawnsPerRound;
+      this.turboRemainingByPlayer.set(p.id, this.settings.turboDurationSec);
       p.ready = p.isBot || p.isSpectator;
       p.undoStack = [];
       p.redoStack = [];
@@ -1287,10 +1304,17 @@ export class GameRoom {
       if (p.isSpectator) continue;
       const used = this.respawnsConsumedByPlayer.get(p.id) ?? 0;
       const rem = Math.max(0, this.settings.respawnsPerRound - used);
+      const savedTurbo =
+        this.turboRemainingByPlayer.get(p.id) ?? this.settings.turboDurationSec;
+      const clampedTurbo = Math.max(0, Math.min(this.settings.turboDurationSec, savedTurbo));
+      this.turboRemainingByPlayer.set(p.id, clampedTurbo);
       const ctx = createInitialVehicleContext(p.id, slot++, this.track, p.customization, {
         maxRespawns: rem,
         spawnProtectionSec: this.settings.spawnProtectionSec,
         playerName: p.name,
+        turboDurationSec: this.settings.turboDurationSec,
+        turboRemainingSec: clampedTurbo,
+        turboBonusKmh: this.settings.turboSpeedBonusKmh,
       });
       ctx.state.eliminated = this.eliminatedPlayers.has(p.id);
       p.eliminated = ctx.state.eliminated;
@@ -1481,6 +1505,7 @@ export class GameRoom {
       vehicles: activeVehicles,
       track: this.track,
       dt: FIXED_DT,
+      turboRechargeEnabled: this.settings.turboRechargeEnabled,
       jammedTrapIdsOut: jammedTrapIds,
       activeTrapPositions: this.traps.map((t) => ({ id: t.id, position: t.position })),
     });
@@ -1578,14 +1603,19 @@ export class GameRoom {
       }
 
       if (input.usePowerUp && v.state.activePowerUp && this.settings.powerUpsEnabled) {
-        activateVehiclePowerUp(v, activeVehicles, (pos, ownerId) => {
-          this.tempOils.push({
-            id: `oil_${Date.now()}_${Math.random()}`,
-            position: pos,
-            ownerId,
-            ttl: 8.0,
-          });
-        });
+        activateVehiclePowerUp(
+          v,
+          activeVehicles,
+          (pos, ownerId) => {
+            this.tempOils.push({
+              id: `oil_${Date.now()}_${Math.random()}`,
+              position: pos,
+              ownerId,
+              ttl: 8.0,
+            });
+          },
+          { turboRechargeEnabled: this.settings.turboRechargeEnabled }
+        );
       }
 
       stepVehiclePhysics(v, input, this.track, {
@@ -1593,6 +1623,9 @@ export class GameRoom {
         nitroStrength: this.settings.nitroStrength,
         nitroEnabled: this.settings.nitroEnabled,
         maxSpeedKmh: this.settings.maxSpeedKmh,
+        turboSpeedBonusKmh: this.settings.turboSpeedBonusKmh,
+        turboDurationSec: this.settings.turboDurationSec,
+        turboRechargeEnabled: this.settings.turboRechargeEnabled,
         maxBoostedSpeedKmh: this.settings.maxBoostedSpeedKmh,
         jumpForce: this.settings.jumpForce,
         jumpCooldownSec: this.settings.jumpCooldownSec,
@@ -1604,6 +1637,7 @@ export class GameRoom {
         gadgets: this.gadgets,
         gadgetStates: this.gadgetStates,
       });
+      this.turboRemainingByPlayer.set(p.id, v.state.turboRemainingSec);
 
       // Emit authoritative death / fall / elimination attribution events
       if (v.events.length > 0) {
@@ -1785,15 +1819,14 @@ export class GameRoom {
     this.emitPhaseChanged();
     this.emitToRoom('match:results', matchResults);
 
-    // Persist progression & match log
+    // Persist progression only for verified authenticated accounts (Guests are strictly ephemeral)
     if (this.db) {
       this.db.logMatch(this.name, this.track.id, matchResults.winnerName, this.playerCount);
       for (const s of matchResults.standings) {
         const p = this.players.get(s.playerId);
-        if (!p || p.isBot) continue;
-        this.db.awardMatchProgress({
-          playerId: p.id,
-          name: p.name,
+        if (!p || p.isBot || !p.accountId) continue;
+        this.db.awardAccountMatchProgress({
+          accountId: p.accountId,
           won: s.playerId === matchResults.winnerId,
           trapsLanded: s.trapHitsDealt,
           stunts: s.stunts,
@@ -1821,6 +1854,7 @@ export class GameRoom {
     this.draftState = null;
     this.eliminatedPlayers.clear();
     this.respawnsConsumedByPlayer.clear();
+    this.turboRemainingByPlayer.clear();
     this.vehicles.clear();
     for (const p of this.players.values()) {
       p.ready = false;
